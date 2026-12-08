@@ -246,6 +246,40 @@ Both experiments share identical initial conditions (5 robots, 5 tasks, same war
 
 ## 🚀 Deployment
 
+### Live right now
+
+| Part | URL |
+|------|-----|
+| Frontend (Vercel, public) | https://routara-3d.vercel.app |
+| Backend (FastAPI + WebSocket) | `https://teenage-donation-document-lancaster.trycloudflare.com` (temporary Cloudflare tunnel to this machine) |
+| Source | https://github.com/sivapamarthi888-png/routara-3d |
+
+> **Tunnel caveat:** the backend URL above is a `trycloudflare` quick tunnel bound to the
+> host machine. It stays up only while that machine is online and `cloudflared` is
+> running, and the hostname changes if the tunnel restarts. To revive the public demo
+> after a restart:
+>
+> ```powershell
+> cd backend; python -m app.main          # terminal 1: the simulation
+> cd ..; powershell -ExecutionPolicy Bypass -File scripts\start-tunnel.ps1   # terminal 2: public URL
+> ```
+>
+> Then point Vercel at the new hostname and redeploy:
+>
+> ```bash
+> cd frontend
+> npx vercel env rm VITE_API_BASE production
+> npx vercel env add VITE_API_BASE production   # https://<tunnel-host>
+> npx vercel env rm VITE_WS_URL production
+> npx vercel env add VITE_WS_URL production     # wss://<tunnel-host>/ws
+> npx vercel --prod
+> ```
+>
+> For a permanent URL, deploy the backend to Render (§1 below) — same two env vars,
+> with `https://<service>.onrender.com` and `wss://<service>.onrender.com/ws`.
+
+### Architecture of the deployment
+
 The app has two runtimes with different hosting needs:
 
 | Part | What it is | Where it can run |

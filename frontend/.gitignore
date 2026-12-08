@@ -1,0 +1,3 @@
+# Vercel CLI local state and local env overrides
+.vercel
+.env*
