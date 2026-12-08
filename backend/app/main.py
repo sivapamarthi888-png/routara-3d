@@ -1,0 +1,426 @@
+"""ROUTARA 3D - FastAPI backend.
+
+Server-authoritative decentralized warehouse simulation with:
+- A* pathfinding, MAPF time-based reservations
+- Decentralized robot agents + distributed task bidding
+- Centralized mode with backup controller + failure lab
+- Battery management, charging, failure detection/recovery
+- WebSocket real-time state broadcast
+- SQLite persistence
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from typing import Optional, Dict, Any, List
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Depends
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+
+from app.database import SessionLocal, init_db
+from app.websocket.manager import manager
+from app.services.simulation_engine import SimulationEngine
+from app.models import Robot, Task, InventoryItem, EventLog, Experiment
+from app.schemas import (
+    RobotOut, TaskOut, InventoryItemOut, DeliveryCreate, DashboardStats,
+    ExperimentOut,
+)
+from app.simulation.grid import WarehouseGrid
+
+# ---------------------------------------------------------------------------
+# Global simulation engine (single authoritative instance)
+# ---------------------------------------------------------------------------
+sim_engine: Optional[SimulationEngine] = None
+
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def get_engine() -> SimulationEngine:
+    if sim_engine is None:
+        raise HTTPException(status_code=503, detail="Simulation engine not initialized")
+    return sim_engine
+
+
+# ---------------------------------------------------------------------------
+# App lifecycle
+# ---------------------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global sim_engine
+    sim_engine = SimulationEngine(mode="DECENTRALIZED")
+
+    # The simulation loop runs in a worker thread, so broadcasts must be handed
+    # to the main event loop in a thread-safe way. Calling asyncio.create_task()
+    # from that thread raises "no running event loop" and silently kills the feed.
+    loop = asyncio.get_running_loop()
+
+    def _schedule_broadcast(state: Dict[str, Any]) -> None:
+        try:
+            asyncio.run_coroutine_threadsafe(_broadcast(state), loop)
+        except RuntimeError:
+            pass  # event loop already shutting down
+
+    sim_engine.broadcast_callback = _schedule_broadcast
+    yield
+    sim_engine.stop()
+
+
+async def _broadcast(state: Dict[str, Any]):
+    await manager.broadcast({"type": "simulation_state", "payload": state, "timestamp": state.get("timestamp")})
+
+
+app = FastAPI(title="ROUTARA 3D Backend", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ---------------------------------------------------------------------------
+# Root / health
+# ---------------------------------------------------------------------------
+@app.get("/")
+async def root():
+    return {
+        "project": "ROUTARA 3D",
+        "project_id": "SIH26123",
+        "status": "running",
+        "mode": sim_engine.mode if sim_engine else "idle",
+        "robots": len(sim_engine.agents) if sim_engine else 0,
+    }
+
+
+@app.get("/health")
+async def health():
+    return {"status": "healthy"}
+
+# ---------------------------------------------------------------------------
+# Robots
+# ---------------------------------------------------------------------------
+@app.get("/api/robots", response_model=List[RobotOut])
+async def list_robots(db: Session = Depends(get_db)):
+    return db.query(Robot).all()
+
+
+@app.get("/api/robots/{robot_id}", response_model=RobotOut)
+async def get_robot(robot_id: str, db: Session = Depends(get_db)):
+    robot = db.query(Robot).filter(Robot.robot_id == robot_id).first()
+    if not robot:
+        raise HTTPException(status_code=404, detail="Robot not found")
+    return robot
+
+# ---------------------------------------------------------------------------
+# Tasks
+# ---------------------------------------------------------------------------
+@app.get("/api/tasks", response_model=List[TaskOut])
+async def list_tasks(db: Session = Depends(get_db)):
+    return db.query(Task).all()
+
+
+@app.post("/api/tasks", response_model=TaskOut)
+async def create_task(delivery: DeliveryCreate, db: Session = Depends(get_db)):
+    task_id = sim_engine.add_delivery({
+        "cargo_name": delivery.cargo_name,
+        "cargo_type": delivery.cargo_type,
+        "quantity": delivery.quantity,
+        "weight": delivery.weight or 1.0,
+        "priority": delivery.priority,
+        "deadline": delivery.deadline,
+        "special_instructions": delivery.special_instructions,
+        "destination_x": delivery.destination_x,
+        "destination_z": delivery.destination_z,
+        "destination_row": delivery.destination_row,
+        "destination_col": delivery.destination_col,
+        "destination_label": delivery.destination_label,
+        "destination_method": delivery.destination_method,
+    })
+    task = sim_engine.tasks.get(task_id)
+    # persist
+    orm = Task(
+        task_id=task_id,
+        cargo_name=task["cargo_name"],
+        cargo_type=task["cargo_type"],
+        quantity=task["quantity"],
+        weight=task["weight"],
+        priority=task["priority"],
+        status=task["status"],
+        destination_x=task["destination_x"],
+        destination_z=task["destination_z"],
+        destination_row=task["destination_row"],
+        destination_col=task["destination_col"],
+        destination_label=task["destination_label"],
+    )
+    db.add(orm)
+    db.commit()
+    db.refresh(orm)
+    return orm
+
+
+@app.delete("/api/tasks/{task_id}")
+async def cancel_task_endpoint(task_id: str):
+    ok = sim_engine.cancel_task(task_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail="Task cannot be cancelled")
+    return {"success": True, "task_id": task_id}
+
+# ---------------------------------------------------------------------------
+# Inventory
+# ---------------------------------------------------------------------------
+@app.get("/api/inventory", response_model=List[InventoryItemOut])
+async def list_inventory(db: Session = Depends(get_db)):
+    return db.query(InventoryItem).all()
+
+# ---------------------------------------------------------------------------
+# Simulation control
+# ---------------------------------------------------------------------------
+@app.post("/api/simulation/start")
+async def sim_start(mode: str = "DECENTRALIZED"):
+    eng = get_engine()
+    eng.start(mode=mode)
+    return {"status": "started", "mode": mode}
+
+
+@app.post("/api/simulation/pause")
+async def sim_pause():
+    get_engine().pause()
+    return {"status": "paused"}
+
+
+@app.post("/api/simulation/resume")
+async def sim_resume():
+    get_engine().resume()
+    return {"status": "resumed"}
+
+
+@app.post("/api/simulation/stop")
+async def sim_stop():
+    get_engine().stop()
+    return {"status": "stopped"}
+
+
+@app.post("/api/simulation/speed")
+async def sim_speed(speed: float):
+    get_engine().set_speed(speed)
+    return {"status": "ok", "speed": speed}
+
+
+@app.get("/api/simulation/state")
+async def sim_state():
+    return get_engine().get_state()
+
+# ---------------------------------------------------------------------------
+# Delivery creation (manual destination)
+# ---------------------------------------------------------------------------
+@app.post("/api/delivery")
+async def create_delivery(delivery: DeliveryCreate):
+    task_id = sim_engine.add_delivery({
+        "cargo_name": delivery.cargo_name,
+        "cargo_type": delivery.cargo_type,
+        "quantity": delivery.quantity,
+        "weight": delivery.weight or 1.0,
+        "priority": delivery.priority,
+        "deadline": delivery.deadline,
+        "special_instructions": delivery.special_instructions,
+        "destination_x": delivery.destination_x,
+        "destination_z": delivery.destination_z,
+        "destination_row": delivery.destination_row,
+        "destination_col": delivery.destination_col,
+        "destination_label": delivery.destination_label,
+        "destination_method": delivery.destination_method,
+    })
+    return {"task_id": task_id, "status": "created"}
+
+# ---------------------------------------------------------------------------
+from pydantic import BaseModel
+
+class DestinationValidate(BaseModel):
+    row: int
+    col: int
+
+# Destination validation (raycast result from frontend)
+# ---------------------------------------------------------------------------
+@app.post("/api/destination/validate")
+async def validate_destination(body: DestinationValidate):
+    eng = get_engine()
+    result = eng.grid.validate_destination(body.row, body.col)
+    return result
+
+# ---------------------------------------------------------------------------
+# Predefined locations
+# ---------------------------------------------------------------------------
+@app.get("/api/locations")
+async def list_locations():
+    eng = get_engine()
+    return eng.grid.get_valid_destinations()
+
+# ---------------------------------------------------------------------------
+# Robot failure / recovery (Failure Lab)
+# ---------------------------------------------------------------------------
+@app.post("/api/failure/robot/{robot_id}")
+async def inject_robot_failure(robot_id: str):
+    ok = get_engine().inject_robot_failure(robot_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail="Cannot inject failure")
+    return {"robot_id": robot_id, "status": "failed", "time": __import__("time").time()}
+
+
+@app.post("/api/failure/robot/{robot_id}/recover")
+async def recover_robot(robot_id: str):
+    ok = get_engine().recover_robot(robot_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail="Cannot recover robot")
+    return {"robot_id": robot_id, "status": "recovered"}
+
+# ---------------------------------------------------------------------------
+# Centralized controller failure lab
+# ---------------------------------------------------------------------------
+@app.post("/api/failure/controller/crash")
+async def crash_controller():
+    eng = get_engine()
+    eng.crash_primary_controller()
+    return {"status": "crashed", "component": "primary_controller", "time": __import__("time").time()}
+
+
+@app.post("/api/failure/controller/failover")
+async def controller_failover():
+    eng = get_engine()
+    eng.complete_failover()
+    return {"status": "failover_complete", "component": "backup_controller"}
+
+# ---------------------------------------------------------------------------
+# Experiment endpoints
+# ---------------------------------------------------------------------------
+@app.get("/api/experiments", response_model=List[ExperimentOut])
+async def list_experiments(db: Session = Depends(get_db)):
+    return db.query(Experiment).all()
+
+
+@app.post("/api/experiments")
+async def create_experiment(mode: str, robot_count: int = 5, task_count: int = 5):
+    eng = get_engine()
+    exp_id = f"EXP-{uuid_hex()}"
+    experiment = Experiment(
+        experiment_id=exp_id,
+        mode=mode,
+        status="running",
+        robot_count=robot_count,
+        task_count=task_count,
+    )
+    db = SessionLocal()
+    db.add(experiment)
+    db.commit()
+    db.refresh(experiment)
+    db.close()
+    eng.experiment = {
+        "experiment_id": exp_id,
+        "mode": mode,
+        "start_time": __import__("time").time(),
+    }
+    eng.experiment_start_time = __import__("time").time()
+    # start simulation in this mode
+    eng.start(mode=mode)
+    return experiment
+
+
+@app.post("/api/experiments/{experiment_id}/complete")
+async def complete_experiment(experiment_id: str, db: Session = Depends(get_db)):
+    exp = db.query(Experiment).filter(Experiment.experiment_id == experiment_id).first()
+    if not exp:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    exp.status = "completed"
+    metrics = get_engine().get_metrics()
+    exp.completed_deliveries = metrics["completed_deliveries"]
+    exp.avg_delivery_time = metrics["average_delivery_time"]
+    exp.total_distance = metrics["total_distance"]
+    exp.energy_consumption = metrics["total_energy"]
+    exp.collision_events = metrics["collision_events"]
+    exp.deadlock_events = metrics["deadlock_events"]
+    exp.metrics = json.dumps(metrics)
+    from datetime import datetime
+    exp.completed_at = datetime.utcnow()
+    db.commit()
+    return {"status": "completed", "metrics": metrics}
+
+# ---------------------------------------------------------------------------
+# Logs
+# ---------------------------------------------------------------------------
+@app.get("/api/logs")
+async def get_logs(limit: int = 200, db: Session = Depends(get_db)):
+    return db.query(EventLog).order_by(EventLog.id.desc()).limit(limit).all()
+
+# ---------------------------------------------------------------------------
+# Dashboard stats
+# ---------------------------------------------------------------------------
+@app.get("/api/dashboard/stats", response_model=DashboardStats)
+async def dashboard_stats():
+    eng = get_engine()
+    robots = eng.agents.values()
+    total = len(robots)
+    states = {}
+    for r in robots:
+        states[r.state] = states.get(r.state, 0) + 1
+    tasks = eng.tasks.values()
+    return DashboardStats(
+        total_robots=total,
+        active_robots=states.get("MOVING_TO_PICKUP", 0) + states.get("MOVING_TO_DELIVERY", 0) + states.get("DELIVERING", 0),
+        idle_robots=states.get("IDLE", 0),
+        moving_robots=states.get("MOVING_TO_PICKUP", 0) + states.get("MOVING_TO_DELIVERY", 0),
+        delivering_robots=states.get("DELIVERING", 0) + states.get("PICKING", 0),
+        waiting_robots=states.get("WAITING", 0),
+        charging_robots=states.get("CHARGING", 0),
+        failed_robots=states.get("FAILED", 0) + states.get("OFFLINE", 0),
+        active_tasks=sum(1 for t in tasks if t["status"] in ("ASSIGNED", "MOVING_TO_PICKUP", "PICKING", "MOVING_TO_DELIVERY", "DELIVERING")),
+        completed_tasks=sum(1 for t in tasks if t["status"] == "COMPLETED"),
+        pending_tasks=sum(1 for t in tasks if t["status"] in ("PENDING", "BIDDING", "WAITING_FOR_INVENTORY")),
+        average_battery=round(sum(r.battery for r in robots) / max(total, 1), 2),
+        warehouse_traffic="normal",
+        system_health="healthy",
+    )
+
+# ---------------------------------------------------------------------------
+# WebSocket
+# ---------------------------------------------------------------------------
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    try:
+        # send initial state immediately
+        if sim_engine:
+            await websocket.send_text(json.dumps({
+                "type": "simulation_state",
+                "payload": sim_engine.get_state(),
+                "timestamp": __import__("time").time(),
+            }, default=str))
+        while True:
+            data = await websocket.receive_text()
+            try:
+                msg = json.loads(data)
+            except Exception:
+                msg = {"type": "ping"}
+            if msg.get("type") == "ping":
+                await websocket.send_text(json.dumps({"type": "pong"}))
+    except WebSocketDisconnect:
+        await manager.disconnect(websocket)
+
+
+def uuid_hex() -> str:
+    import uuid
+    return uuid.uuid4().hex[:8].upper()
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)

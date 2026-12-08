@@ -1,0 +1,24 @@
+# Render Blueprint — deploys the ROUTARA 3D FastAPI simulation backend.
+#
+# The backend runs a long-lived simulation thread and broadcasts state over a
+# WebSocket, so it needs a long-running web service (not a serverless function).
+#
+# Usage:
+#   1. Push this repo to GitHub.
+#   2. In Render: New → Blueprint → connect the repo.
+#   3. After deploy, copy the service URL (https://<name>.onrender.com).
+#   4. Set the frontend env vars:
+#        VITE_API_BASE = https://<name>.onrender.com
+#        VITE_WS_URL   = wss://<name>.onrender.com/ws
+services:
+  - type: web
+    name: routara-3d-backend
+    runtime: docker
+    plan: free
+    dockerContext: ./backend
+    dockerfilePath: ./backend/Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 8000

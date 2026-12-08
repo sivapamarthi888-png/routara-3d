@@ -1,0 +1,272 @@
+"""Decentralized robot agent.
+
+Each robot is an independent logical agent that:
+- maintains position, battery, task, route, reservations
+- computes bids for tasks
+- communicates state (simulated peer-to-peg via the coordination bus)
+- decides whether to accept/reject tasks and when to charge
+"""
+
+from __future__ import annotations
+from typing import Optional, List, Dict, Any, Tuple
+from datetime import datetime, timezone
+from dataclasses import dataclass, field
+import math
+import time
+
+from app.pathfinding.astar import astar, Cell
+from app.reservations.reservation_table import ReservationTable
+from app.simulation.grid import WarehouseGrid
+
+
+@dataclass
+class RouteWaypoint:
+    row: int
+    col: int
+    x: float
+    z: float
+    time_step: int
+
+
+@dataclass
+class RobotAgent:
+    robot_id: str
+    name: str
+    color: str
+    grid: WarehouseGrid
+    reservation_table: ReservationTable
+
+    # State
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+    row: int = 0
+    col: int = 0
+    state: str = "IDLE"
+    battery: float = 100.0
+    speed: float = 2.0  # cells per second
+    health: str = "healthy"
+    communication_status: str = "online"
+    last_heartbeat: float = field(default_factory=time.time)
+
+    # Task / cargo
+    current_task_id: Optional[str] = None
+    cargo_id: Optional[str] = None
+    cargo_quantity: int = 0
+    pickup_row: Optional[int] = None
+    pickup_col: Optional[int] = None
+    delivery_row: Optional[int] = None
+    delivery_col: Optional[int] = None
+    delivery_label: Optional[str] = None
+
+    # Route
+    route: List[RouteWaypoint] = field(default_factory=list)
+    route_index: int = 0
+    target_row: Optional[int] = None
+    target_col: Optional[int] = None
+    target_x: Optional[float] = None
+    target_z: Optional[float] = None
+
+    # Metrics
+    distance_travelled: float = 0.0
+    total_energy_consumed: float = 0.0
+    tasks_completed: int = 0
+    failures: int = 0
+
+    # Timing
+    state_entered_at: float = field(default_factory=time.time)
+    activity_timeline: List[str] = field(default_factory=list)
+
+    # Configuration
+    battery_drain_per_cell: float = 0.15
+    battery_drain_per_second_idle: float = 0.02
+    low_battery_threshold: float = 25.0
+    critical_battery_threshold: float = 10.0
+    charging_rate: float = 5.0  # percent per second while charging
+
+    def __post_init__(self):
+        self._log(f"Robot {self.robot_id} initialized at grid ({self.row},{self.col})")
+
+    # ---------------- timeline / logging ----------------
+    def _log(self, message: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        entry = f"{ts} — {message}"
+        self.activity_timeline.append(entry)
+        # keep timeline bounded
+        if len(self.activity_timeline) > 200:
+            self.activity_timeline = self.activity_timeline[-200:]
+
+    def set_state(self, new_state: str) -> None:
+        if self.state != new_state:
+            old = self.state
+            self.state = new_state
+            self.state_entered_at = time.time()
+            self._log(f"Entered {new_state} state" + (f" (from {old})" if old else ""))
+
+    # ---------------- position ----------------
+    def set_position(self, row: int, col: int) -> None:
+        self.row, self.col = row, col
+        self.x, self.z = self.grid.grid_to_world(row, col)
+        self.y = 0.0
+
+    def world_position(self) -> Tuple[float, float, float]:
+        return (self.x, self.y, self.z)
+
+    # ---------------- battery ----------------
+    def consume_battery(self, cells_moved: float, carrying_cargo: bool = False) -> None:
+        drain = cells_moved * self.battery_drain_per_cell
+        if carrying_cargo:
+            drain *= 1.4  # loaded robot uses more energy
+        self.battery = max(0.0, self.battery - drain)
+        self.total_energy_consumed += drain
+        if self.battery <= self.critical_battery_threshold and self.state not in ("CHARGING", "FAILED", "OFFLINE"):
+            self._log(f"CRITICAL battery ({self.battery:.1f}%)")
+
+    def idle_drain(self, dt: float) -> None:
+        self.battery = max(0.0, self.battery - self.battery_drain_per_second_idle * dt)
+
+    def charge(self, dt: float) -> float:
+        """Charge for dt seconds. Returns new battery level."""
+        self.battery = min(100.0, self.battery + self.charging_rate * dt)
+        return self.battery
+
+    def needs_charging(self) -> bool:
+        return self.battery <= self.low_battery_threshold
+
+    # ---------------- task bidding ----------------
+    def compute_bid(
+        self,
+        task: Dict[str, Any],
+        grid: WarehouseGrid,
+    ) -> Dict[str, Any]:
+        """Compute a bid for a delivery task. Returns bid dict with feasibility."""
+        pickup = (task["pickup_row"], task["pickup_col"])
+        delivery = (task["delivery_row"], task["delivery_col"])
+
+        # Path from current position to pickup
+        path_to_pickup = astar((self.row, self.col), pickup, grid.rows, grid.cols, grid.obstacles)
+        if not path_to_pickup:
+            return {"feasible": False, "reason": "No path to pickup"}
+
+        # Path from pickup to delivery
+        path_to_delivery = astar(pickup, delivery, grid.rows, grid.cols, grid.obstacles)
+        if not path_to_delivery:
+            return {"feasible": False, "reason": "No path to delivery"}
+
+        dist_pickup = len(path_to_pickup) - 1
+        dist_delivery = len(path_to_delivery) - 1
+        total_dist = dist_pickup + dist_delivery
+
+        # Energy estimate
+        energy = total_dist * self.battery_drain_per_cell * (1.2 if task.get("weight", 1) > 1 else 1.0)
+
+        # Feasibility: enough battery to complete + return to charge
+        required_battery = energy + 15.0  # safety margin
+        feasible = self.battery >= required_battery and self.state in ("IDLE", "WAITING", "CHARGING")
+
+        # Bid score: lower is better. Factors: distance, energy, battery (higher better), workload.
+        battery_factor = self.battery / 100.0
+        workload_factor = 1.0 + (0.2 if self.current_task_id else 0.0)
+        congestion_factor = 1.0  # could incorporate reservation density
+        bid_score = (total_dist * 1.0) + (energy * 0.5) - (battery_factor * 5.0) + (workload_factor * 3.0)
+
+        eta_seconds = (total_dist / max(self.speed, 0.5)) + 10.0  # + pickup/dropoff time
+
+        return {
+            "feasible": feasible,
+            "robot_id": self.robot_id,
+            "task_id": task["task_id"],
+            "bid_score": round(bid_score, 4),
+            "distance_to_pickup": dist_pickup,
+            "distance_to_delivery": dist_delivery,
+            "total_distance": total_dist,
+            "battery_level": round(self.battery, 2),
+            "energy_consumption": round(energy, 4),
+            "estimated_completion_time": round(eta_seconds, 2),
+            "path_to_pickup": path_to_pickup,
+            "path_to_delivery": path_to_delivery,
+        }
+
+    # ---------------- route execution ----------------
+    def assign_route(self, path: List[Cell], start_time_step: int = 0) -> None:
+        """Convert a cell path into timed waypoints and reserve cells."""
+        self.route = []
+        t = start_time_step
+        for i, (r, c) in enumerate(path):
+            wx, wz = self.grid.grid_to_world(r, c)
+            self.route.append(RouteWaypoint(r, c, wx, wz, t))
+            t += 1
+        self.route_index = 0
+        if self.route:
+            first = self.route[0]
+            self.target_row, self.target_col = first.row, first.col
+            self.target_x, self.target_z = first.x, first.z
+
+    def next_waypoint(self) -> Optional[RouteWaypoint]:
+        if self.route_index < len(self.route):
+            return self.route[self.route_index]
+        return None
+
+    def advance_route(self) -> None:
+        self.route_index += 1
+        if self.route_index < len(self.route):
+            wp = self.route[self.route_index]
+            self.target_row, self.target_col = wp.row, wp.col
+            self.target_x, self.target_z = wp.x, wp.z
+        else:
+            self.target_row = self.target_col = None
+            self.target_x = self.target_z = None
+
+    def has_route(self) -> bool:
+        return self.route_index < len(self.route)
+
+    def clear_route(self) -> None:
+        self.route = []
+        self.route_index = 0
+        self.target_row = self.target_col = None
+        self.target_x = self.target_z = None
+
+    # ---------------- heartbeat ----------------
+    def heartbeat(self) -> None:
+        self.last_heartbeat = time.time()
+        self.communication_status = "online"
+
+    def is_heartbeat_stale(self, threshold: float = 10.0) -> bool:
+        return (time.time() - self.last_heartbeat) > threshold
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "robot_id": self.robot_id,
+            "name": self.name,
+            "x": self.x,
+            "y": self.y,
+            "z": self.z,
+            "row": self.row,
+            "col": self.col,
+            "state": self.state,
+            "battery": round(self.battery, 2),
+            "speed": self.speed,
+            "cargo_id": self.cargo_id,
+            "cargo_quantity": self.cargo_quantity,
+            "current_task_id": self.current_task_id,
+            "pickup_row": self.pickup_row,
+            "pickup_col": self.pickup_col,
+            "delivery_row": self.delivery_row,
+            "delivery_col": self.delivery_col,
+            "delivery_label": self.delivery_label,
+            "target_row": self.target_row,
+            "target_col": self.target_col,
+            "target_x": self.target_x,
+            "target_z": self.target_z,
+            "health": self.health,
+            "communication_status": self.communication_status,
+            "last_heartbeat": self.last_heartbeat,
+            "distance_travelled": round(self.distance_travelled, 3),
+            "total_energy_consumed": round(self.total_energy_consumed, 3),
+            "tasks_completed": self.tasks_completed,
+            "failures": self.failures,
+            "route": [{"row": w.row, "col": w.col, "x": w.x, "z": w.z, "t": w.time_step} for w in self.route],
+            "route_index": self.route_index,
+            "activity_timeline": list(self.activity_timeline),
+            "color": self.color,
+        }

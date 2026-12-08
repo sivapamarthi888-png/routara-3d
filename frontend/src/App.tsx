@@ -1,0 +1,102 @@
+import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom"
+import { lazy, Suspense, useEffect } from "react"
+import { useSimStore } from "@/store/simulation"
+import { connectWebSocket, simStart, simState, health } from "@/services/api"
+import Sidebar from "@/components/Sidebar"
+import Topbar from "@/components/Topbar"
+import { Truck, Bot, Package, Activity, Network, ShieldAlert, LayoutDashboard, BarChart, FileText, Settings, AlertTriangle, Monitor } from "lucide-react"
+
+const PAGES: { id: string; label: string; icon: React.ElementType; path: string }[] = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard, path: "/" },
+  { id: "warehouse", label: "Live 3D Warehouse", icon: Monitor, path: "/warehouse" },
+  { id: "fleet", label: "Fleet Management", icon: Bot, path: "/fleet" },
+  { id: "delivery", label: "Delivery Requests", icon: Truck, path: "/delivery" },
+  { id: "tasks", label: "Task Management", icon: Package, path: "/tasks" },
+  { id: "coordination", label: "AI Coordination", icon: Activity, path: "/coordination" },
+  { id: "communication", label: "Communication Network", icon: Network, path: "/communication" },
+  { id: "failure-lab", label: "Failure Resilience Lab", icon: ShieldAlert, path: "/failure-lab" },
+  { id: "scenario", label: "Scenario Simulator", icon: AlertTriangle, path: "/scenario" },
+  { id: "analytics", label: "Analytics", icon: BarChart, path: "/analytics" },
+  { id: "logs", label: "System Logs", icon: FileText, path: "/logs" },
+  { id: "settings", label: "Settings", icon: Settings, path: "/settings" },
+]
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Shell />
+    </BrowserRouter>
+  )
+}
+
+function Shell() {
+  const { setConnected, connected, sim, setState } = useSimStore()
+  const location = useLocation()
+
+  useEffect(() => {
+    health().then(() => setConnected(true)).catch(() => setConnected(false))
+    connectWebSocket()
+  }, [setConnected])
+
+  useEffect(() => {
+    if (!connected) return
+    // First connect: pull a snapshot, then auto-start the decentralized fleet
+    // only if the backend is idle (never disturb a running experiment).
+    simState()
+      .then((s) => {
+        setState(s)
+        if (!s.running) return simStart("DECENTRALIZED").catch(() => {})
+      })
+      .catch(() => {})
+  }, [connected, setState])
+
+  return (
+    <div className="h-full w-full flex overflow-hidden">
+      <Sidebar pages={PAGES} active={location.pathname} />
+      <div className="flex-1 flex flex-col h-full overflow-hidden relative">
+        <Topbar pages={PAGES} active={location.pathname} />
+        <main className="flex-1 overflow-hidden relative">
+          <Suspense fallback={<div className="h-full flex items-center justify-center text-gray-500">Loading...</div>}>
+            <Routes>
+              {PAGES.map((p) => (
+                <Route key={p.id} path={p.path} element={<PageStub id={p.id} />} />
+              ))}
+            </Routes>
+          </Suspense>
+        </main>
+      </div>
+    </div>
+  )
+}
+
+function PageStub({ id }: { id: string }) {
+  switch (id) {
+    case "overview": return <OverviewPage />
+    case "warehouse": return <WarehousePage />
+    case "fleet": return <FleetPage />
+    case "delivery": return <DeliveryPage />
+    case "tasks": return <TasksPage />
+    case "coordination": return <CoordinationPage />
+    case "communication": return <CommunicationPage />
+    case "failure-lab": return <FailureLabPage />
+    case "scenario": return <ScenarioPage />
+    case "analytics": return <AnalyticsPage />
+    case "logs": return <LogsPage />
+    case "settings": return <SettingsPage />
+    default: return <OverviewPage />
+  }
+}
+
+// Lazy-load heavy pages to keep bundle small
+const OverviewPage = lazy(() => import("@/pages/OverviewPage"))
+const WarehousePage = lazy(() => import("@/pages/WarehousePage"))
+const FleetPage = lazy(() => import("@/pages/FleetPage"))
+const DeliveryPage = lazy(() => import("@/pages/DeliveryPage"))
+const TasksPage = lazy(() => import("@/pages/TasksPage"))
+const CoordinationPage = lazy(() => import("@/pages/CoordinationPage"))
+const CommunicationPage = lazy(() => import("@/pages/CommunicationPage"))
+const FailureLabPage = lazy(() => import("@/pages/FailureLabPage"))
+const ScenarioPage = lazy(() => import("@/pages/ScenarioPage"))
+const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage"))
+const LogsPage = lazy(() => import("@/pages/LogsPage"))
+const SettingsPage = lazy(() => import("@/pages/SettingsPage"))
