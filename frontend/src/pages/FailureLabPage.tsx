@@ -44,6 +44,42 @@ export default function FailureLabPage() {
     setLogs((old) => [`[${t}] ${m}`, ...old].slice(0, 80))
   }
 
+  // Keep a live topology visible even before an experiment is started: mirror
+  // the real fleet from telemetry, and refresh node status as robots move.
+  useEffect(() => {
+    if (running || robots.length === 0) return
+    setNodes((prev) => {
+      if (prev.length === 0) {
+        return robots.map((r, i) => ({
+          id: r.robot_id,
+          label: r.robot_id,
+          type: "agent",
+          status: r.health === "failed" ? "failed" : r.state === "IDLE" ? "healthy" : "active",
+          pos: NODE_POSITIONS[i % NODE_POSITIONS.length],
+        }))
+      }
+      return prev.map((n) => {
+        const r = robots.find((x) => x.robot_id === n.id)
+        if (!r) return n
+        return {
+          ...n,
+          status: r.health === "failed" ? "failed" : r.state === "IDLE" ? "healthy" : "active",
+        }
+      })
+    })
+  }, [robots, running])
+
+  useEffect(() => {
+    if (links.length > 0 || nodes.length < 2) return
+    const mesh: { from: string; to: string }[] = []
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        mesh.push({ from: nodes[i].id, to: nodes[j].id })
+      }
+    }
+    setLinks(mesh)
+  }, [nodes, links.length])
+
   const startExp = async (m: Mode) => {
     setCurrentMode(m)
     setRunning(true)
