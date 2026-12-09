@@ -117,6 +117,24 @@ class DeliveryCreate(BaseModel):
     destination_method: str = "manual"  # manual, predefined, coordinates
 
 
+# --- Simulation / experiment control bodies ---
+# These endpoints also accept the same values as query parameters, so both
+# `POST /api/simulation/speed?speed=2` and `{"speed": 2}` work.
+class SimulationStartIn(BaseModel):
+    mode: str = "DECENTRALIZED"
+
+
+class SimulationSpeedIn(BaseModel):
+    speed: float = Field(..., gt=0)
+
+
+class ExperimentCreate(BaseModel):
+    mode: str = "DECENTRALIZED"
+    robot_count: int = Field(5, ge=1)
+    task_count: int = Field(5, ge=1)
+
+
+
 # --- Bidding ---
 class Bid(BaseModel):
     robot_id: str

@@ -16,7 +16,7 @@ import json
 from contextlib import asynccontextmanager
 from typing import Optional, Dict, Any, List
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Depends
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Depends, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -27,7 +27,7 @@ from app.services.simulation_engine import SimulationEngine
 from app.models import Robot, Task, InventoryItem, EventLog, Experiment
 from app.schemas import (
     RobotOut, TaskOut, InventoryItemOut, DeliveryCreate, DashboardStats,
-    ExperimentOut,
+    ExperimentOut, SimulationStartIn, SimulationSpeedIn, ExperimentCreate,
 )
 from app.simulation.grid import WarehouseGrid
 
@@ -187,7 +187,12 @@ async def list_inventory(db: Session = Depends(get_db)):
 # Simulation control
 # ---------------------------------------------------------------------------
 @app.post("/api/simulation/start")
-async def sim_start(mode: str = "DECENTRALIZED"):
+async def sim_start(
+    mode: str = "DECENTRALIZED",
+    payload: Optional[SimulationStartIn] = Body(None),
+):
+    if payload is not None:
+        mode = payload.mode
     eng = get_engine()
     eng.start(mode=mode)
     return {"status": "started", "mode": mode}
@@ -212,9 +217,15 @@ async def sim_stop():
 
 
 @app.post("/api/simulation/speed")
-async def sim_speed(speed: float):
-    get_engine().set_speed(speed)
-    return {"status": "ok", "speed": speed}
+async def sim_speed(
+    speed: Optional[float] = None,
+    payload: Optional[SimulationSpeedIn] = Body(None),
+):
+    value = payload.speed if payload is not None else speed
+    if value is None or value <= 0:
+        raise HTTPException(status_code=422, detail="speed must be a positive number")
+    get_engine().set_speed(value)
+    return {"status": "ok", "speed": value}
 
 
 @app.get("/api/simulation/state")
@@ -309,7 +320,20 @@ async def list_experiments(db: Session = Depends(get_db)):
 
 
 @app.post("/api/experiments")
-async def create_experiment(mode: str, robot_count: int = 5, task_count: int = 5):
+async def create_experiment(
+    mode: Optional[str] = None,
+    robot_count: Optional[int] = None,
+    task_count: Optional[int] = None,
+    payload: Optional[ExperimentCreate] = Body(None),
+):
+    if payload is not None:
+        mode = payload.mode
+        robot_count = payload.robot_count
+        task_count = payload.task_count
+    mode = mode or "DECENTRALIZED"
+    robot_count = robot_count or 5
+    task_count = task_count or 5
+
     eng = get_engine()
     exp_id = f"EXP-{uuid_hex()}"
     experiment = Experiment(
@@ -332,6 +356,26 @@ async def create_experiment(mode: str, robot_count: int = 5, task_count: int = 5
     eng.experiment_start_time = __import__("time").time()
     # start simulation in this mode
     eng.start(mode=mode)
+    # Seed the experiment with real delivery work so that injected failures
+    # actually interrupt in-flight tasks and the metrics have something to measure.
+    zones = eng.grid.delivery_zones or []
+    for i in range(task_count):
+        z = zones[i % len(zones)] if zones else None
+        if not z:
+            break
+        eng.add_delivery({
+            "cargo_name": f"Experiment Cargo {i + 1}",
+            "cargo_type": "package",
+            "quantity": 1 + (i % 3),
+            "weight": 1.0 + (i % 4) * 0.5,
+            "priority": 1 + (i % 5),
+            "destination_x": z["x"],
+            "destination_z": z["z"],
+            "destination_row": z["row"],
+            "destination_col": z["col"],
+            "destination_label": z["label"],
+            "destination_method": "predefined",
+        })
     return experiment
 
 

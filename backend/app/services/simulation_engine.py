@@ -74,12 +74,18 @@ class SimulationEngine:
         self.experiment_start_time: Optional[float] = None
         self.failure_injected_at: Optional[float] = None
         self.failure_detected_at: Optional[float] = None
+        self.last_recovery_at: Optional[float] = None
+        # Tasks whose robot died (or was cut off with the controller) and that had
+        # to be handed to another agent -- the basis of the interruption metrics.
+        self.interrupted_task_ids: set = set()
 
         # Metrics
         self.collision_events = 0
         self.deadlock_events = 0
         self.total_distance = 0.0
         self.total_energy = 0.0
+        # Snapshot taken when a run starts, so per-experiment metrics are deltas.
+        self._baseline: Dict[str, float] = {"completed": 0.0, "distance": 0.0, "energy": 0.0}
 
         # Initialize database + seed data
         init_db()
@@ -262,6 +268,16 @@ class SimulationEngine:
             self.experiment_start_time = time.time()
             self.collision_events = 0
             self.deadlock_events = 0
+            # Fresh failure-lab window for this run
+            self.failure_injected_at = None
+            self.failure_detected_at = None
+            self.last_recovery_at = None
+            self.interrupted_task_ids = set()
+            self._baseline = {
+                "completed": float(sum(1 for t in self.tasks.values() if t["status"] == "COMPLETED")),
+                "distance": float(self.total_distance),
+                "energy": float(self.total_energy),
+            }
         # Hydrate agents from DB (authoritative robot registry)
         self._load_robots_from_db()
         if self._thread is None or not self._thread.is_alive():
@@ -368,7 +384,9 @@ class SimulationEngine:
                 "name": best.name,
                 "rack_id": best.rack_id,
                 "level": best.level,
-                "quantity": best.available,
+                # NOTE: deliberately not "quantity" -- task.update(inv) would
+                # overwrite the delivery quantity with the stock level.
+                "available_quantity": best.available,
                 "weight_per_unit": best.weight_per_unit,
                 "pickup_row": best.grid_row,
                 "pickup_col": best.grid_col,
@@ -380,25 +398,42 @@ class SimulationEngine:
 
     # ---------------- task lifecycle ----------------
     def _process_pending_tasks(self) -> None:
+        now = time.time()
         for task in list(self.tasks.values()):
-            if task["status"] == "PENDING":
-                # 1. Inventory lookup
-                inv = self._lookup_inventory(task)
-                if inv is None:
-                    task["status"] = "WAITING_FOR_INVENTORY"
-                    task["waiting_for_inventory"] = True
+            status = task["status"]
+
+            if status == "WAITING_FOR_INVENTORY":
+                # Stock can be replenished later; retry on a slow cadence instead
+                # of leaving the task stalled forever.
+                if now < task.get("inventory_retry_at", 0.0):
+                    continue
+                task["inventory_retry_at"] = now + 2.0
+                task["status"] = "PENDING"
+            elif status == "BIDDING":
+                self._run_bidding_round(task)
+                continue
+
+            if task["status"] != "PENDING":
+                continue
+
+            was_waiting = status == "WAITING_FOR_INVENTORY"
+            # 1. Inventory lookup
+            inv = self._lookup_inventory(task)
+            if inv is None:
+                task["status"] = "WAITING_FOR_INVENTORY"
+                task["waiting_for_inventory"] = True
+                if not was_waiting:
                     self._log_event("INVENTORY_UNAVAILABLE", task_id=task["task_id"],
                                     description=f"Task {task['task_id']} waiting for inventory")
-                    continue
-                task.update(inv)
-                task["pickup_row"] = inv["pickup_row"]
-                task["pickup_col"] = inv["pickup_col"]
-                task["status"] = "BIDDING"
-                self._log_event("INVENTORY_RESERVED", task_id=task["task_id"],
-                                description=f"Task {task['task_id']} inventory at {inv['rack_id']} L{inv['level']}")
-
-            if task["status"] == "BIDDING":
-                self._run_bidding_round(task)
+                continue
+            task.update(inv)
+            task["pickup_row"] = inv["pickup_row"]
+            task["pickup_col"] = inv["pickup_col"]
+            task["status"] = "BIDDING"
+            task["waiting_for_inventory"] = False
+            self._log_event("INVENTORY_RESERVED", task_id=task["task_id"],
+                            description=f"Task {task['task_id']} inventory at {inv['rack_id']} L{inv['level']}")
+            self._run_bidding_round(task)
 
     def _run_bidding_round(self, task: Dict[str, Any]) -> None:
         agents = list(self.agents.values())
@@ -686,6 +721,7 @@ class SimulationEngine:
                 task["status"] = "PENDING"
                 task["assigned_robot_id"] = None
                 task["started_at"] = None
+                self.interrupted_task_ids.add(task["task_id"])
             self._log_event("ROBOT_FAILURE_INJECTED", robot_id=robot_id,
                             description=f"Failure injected into {robot_id}")
             return True
@@ -700,6 +736,7 @@ class SimulationEngine:
             agent.health = "healthy"
             agent.battery = max(agent.battery, 30.0)
             agent.heartbeat()
+            self.last_recovery_at = time.time()
             self._log_event("ROBOT_RECOVERED", robot_id=robot_id,
                             description=f"{robot_id} recovered and returned to IDLE")
             return True
@@ -710,7 +747,11 @@ class SimulationEngine:
                 return
             self.primary_controller_healthy = False
             self.controller_fail_time = time.time()
-            self.failover_start_time = time.time()
+            self.failover_start_time = self.controller_fail_time
+            # The crash itself is the injected failure; the engine observes it at
+            # once, and recovery time is measured until failover completes.
+            self.failure_injected_at = self.controller_fail_time
+            self.failure_detected_at = self.controller_fail_time
             self._log_event("CONTROLLER_CRASH", description="Primary central controller crashed")
 
     def complete_failover(self) -> None:
@@ -725,7 +766,11 @@ class SimulationEngine:
     # ---------------- experiment metrics ----------------
     def get_metrics(self) -> Dict[str, Any]:
         completed = [t for t in self.tasks.values() if t["status"] == "COMPLETED"]
-        total = len(self.tasks)
+        baseline = self._baseline or {"completed": 0.0, "distance": 0.0, "energy": 0.0}
+        completed_run = max(0, len(completed) - int(baseline.get("completed", 0)))
+        distance_run = max(0.0, self.total_distance - float(baseline.get("distance", 0.0)))
+        energy_run = max(0.0, self.total_energy - float(baseline.get("energy", 0.0)))
+
         avg_time = 0.0
         if completed:
             times = []
@@ -736,19 +781,49 @@ class SimulationEngine:
                     times.append((b - a).total_seconds())
             if times:
                 avg_time = sum(times) / len(times)
+
+        # --- Failure Lab measurements (all derived from real timestamps) ---
+        detection_ms = 0.0
+        if self.failure_injected_at and self.failure_detected_at:
+            detection_ms = max(0.0, (self.failure_detected_at - self.failure_injected_at) * 1000.0)
+
+        recovered_at = self.recovery_complete_time or self.last_recovery_at
+        recovery_ms = 0.0
+        if self.failure_injected_at and recovered_at and recovered_at >= self.failure_injected_at:
+            recovery_ms = (recovered_at - self.failure_injected_at) * 1000.0
+
+        in_flight = {"ASSIGNED", "MOVING_TO_PICKUP", "PICKING", "MOVING_TO_DELIVERY", "DELIVERING", "COMPLETED"}
+        tasks_interrupted = len(self.interrupted_task_ids)
+        tasks_recovered = sum(
+            1 for tid in self.interrupted_task_ids
+            if self.tasks.get(tid, {}).get("status") in in_flight
+        )
+
+        elapsed_min = 0.0
+        if self.experiment_start_time:
+            elapsed_min = max((time.time() - self.experiment_start_time) / 60.0, 1e-6)
+        throughput = (completed_run / elapsed_min) if elapsed_min > 0 else 0.0
+
         active_robots = [a for a in self.agents.values() if a.state not in ("IDLE", "CHARGING", "FAILED", "OFFLINE")]
         return {
             "mode": self.mode,
             "total_robots": len(self.agents),
-            "completed_deliveries": len(completed),
+            "completed_deliveries": completed_run,
             "pending_tasks": sum(1 for t in self.tasks.values() if t["status"] in ("PENDING", "BIDDING", "WAITING_FOR_INVENTORY")),
-            "completed_tasks": len(completed),
+            "completed_tasks": completed_run,
             "failed_tasks": sum(1 for t in self.tasks.values() if t["status"] == "FAILED"),
             "average_delivery_time": round(avg_time, 2),
-            "total_distance": round(self.total_distance, 3),
-            "total_energy": round(self.total_energy, 3),
+            "avg_delivery_time": round(avg_time, 2),
+            "total_distance": round(distance_run, 3),
+            "total_energy": round(energy_run, 3),
+            "energy_consumption": round(energy_run, 3),
             "collision_events": self.collision_events,
             "deadlock_events": self.deadlock_events,
+            "detection_time_ms": round(detection_ms, 1),
+            "recovery_time_ms": round(recovery_ms, 1),
+            "tasks_interrupted": tasks_interrupted,
+            "tasks_recovered": tasks_recovered,
+            "throughput": round(throughput, 3),
             "active_robots": len(active_robots),
             "average_battery": round(sum(a.battery for a in self.agents.values()) / max(len(self.agents), 1), 2),
         }
@@ -792,6 +867,11 @@ class SimulationEngine:
 
     def _tick(self, elapsed: float) -> None:
         # sync agents from DB (single source of truth) - simplified: keep in-memory authoritative
+        # Peer monitoring: a dead agent is noticed on the next control cycle, and that
+        # latency is what the Failure Lab's detection time measures.
+        if self.failure_injected_at and self.failure_detected_at is None:
+            if any(a.state in ("FAILED", "OFFLINE") for a in self.agents.values()):
+                self.failure_detected_at = time.time()
         self._process_pending_tasks()
         self._update_robots()
         self._detect_deadlocks()

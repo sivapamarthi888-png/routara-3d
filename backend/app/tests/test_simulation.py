@@ -290,8 +290,52 @@ def test_metrics_shape():
     eng = SimulationEngine(mode="DECENTRALIZED")
     m = eng.get_metrics()
     for key in ["completed_deliveries", "pending_tasks", "average_delivery_time",
-                "total_distance", "collision_events", "deadlock_events", "average_battery"]:
+                "total_distance", "collision_events", "deadlock_events", "average_battery",
+                "detection_time_ms", "recovery_time_ms", "tasks_interrupted",
+                "tasks_recovered", "throughput"]:
         assert key in m
+
+
+def test_controller_failover_metrics_are_measured():
+    eng = SimulationEngine(mode="CENTRALIZED")
+    eng.start(mode="CENTRALIZED")
+    eng.crash_primary_controller()
+    eng.complete_failover()
+    m = eng.get_metrics()
+    # Real timestamps: crash is detected immediately, recovery takes measurable time.
+    assert m["detection_time_ms"] >= 0.0
+    assert m["recovery_time_ms"] >= 0.0
+    assert m["tasks_interrupted"] == 0  # robots keep executing their own tasks
+    st = eng.get_state()
+    assert st["controller"]["fail_time"] is not None
+    assert st["controller"]["recovery_complete"] is not None
+    eng.stop()
+
+
+def test_robot_failure_interrupts_assigned_task():
+    eng = SimulationEngine(mode="DECENTRALIZED")
+    a = RobotAgent("AMR-01", "R1", "#00d4ff", eng.grid, eng.reservation_table)
+    a.set_position(20, 10)
+    a.battery = 100.0
+    eng.register_agent(a)
+    eng.tasks["TASK-TEST"] = {
+        "task_id": "TASK-TEST",
+        "status": "MOVING_TO_DELIVERY",
+        "assigned_robot_id": "AMR-01",
+        "started_at": "2026-01-01T00:00:00",
+    }
+    a.current_task_id = "TASK-TEST"
+    a.state = "MOVING_TO_DELIVERY"
+
+    assert eng.inject_robot_failure("AMR-01") is True
+    # The interrupted task is requeued for the remaining agents to bid on.
+    assert eng.tasks["TASK-TEST"]["status"] == "PENDING"
+    assert eng.tasks["TASK-TEST"]["assigned_robot_id"] is None
+    assert eng.get_metrics()["tasks_interrupted"] == 1
+
+    assert eng.recover_robot("AMR-01") is True
+    m = eng.get_metrics()
+    assert m["recovery_time_ms"] >= 0.0
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ const NODE_POSITIONS = [
 ]
 
 export default function FailureLabPage() {
-  const { setSpeed, simSpeed, setSelectedRobot } = useSimStore()
+  const { setSpeed, simSpeed, setSelectedRobot, robots } = useSimStore()
   const [mode, setMode] = useState<Mode>("DECENTRALIZED")
   const [expA, setExpA] = useState<any>(null)
   const [expB, setExpB] = useState<any>(null)
@@ -114,8 +114,14 @@ export default function FailureLabPage() {
 
   const injectFailure = async () => {
     if (currentMode === "DECENTRALIZED") {
-      // pick first idle/active robot
-      const target = nodes.find((n) => n.type === "robot" && n.status !== "failed")?.id || "AMR-03"
+      // Prefer an agent that is actually carrying work, so the injected failure
+      // is a real test of task redistribution rather than a no-op.
+      const busy = robots.find((r) => r.current_task_id && r.state !== "FAILED" && r.health !== "failed")
+      const target =
+        busy?.robot_id ||
+        robots.find((r) => r.state !== "FAILED")?.robot_id ||
+        nodes.find((n) => n.type === "robot" && n.status !== "failed")?.id ||
+        "AMR-03"
       await injectRobotFailure(target)
       setNodes((old) => old.map((n) => n.id === target ? { ...n, status: "failed" } : n))
       log(`Injected agent failure: ${target}`)
@@ -145,8 +151,11 @@ export default function FailureLabPage() {
     if (!currentExp?.experiment_id) return
     try {
       const res = await completeExperiment(currentExp.experiment_id)
-      if (currentMode === "CENTRALIZED") setExpA(res)
-      else setExpB(res)
+      // The endpoint returns { status, metrics }; flatten so the comparison
+      // table can read detection_time_ms, recovery_time_ms, throughput, etc.
+      const captured = { ...res, ...(res.metrics || {}) }
+      if (currentMode === "CENTRALIZED") setExpA(captured)
+      else setExpB(captured)
       log(`Experiment ${currentMode} completed.`)
       setRunning(false)
       if (pollTimer) clearInterval(pollTimer)
@@ -154,11 +163,16 @@ export default function FailureLabPage() {
   }
 
   const exportCSV = () => {
-    const rows = []
-    if (expA) rows.push({ experiment: "A", mode: "CENTRALIZED", ...expA })
-    if (expB) rows.push({ experiment: "B", mode: "DECENTRALIZED", ...expB })
-    const headers = Object.keys(rows[0] || {})
-    const csv = [headers.join(","), ...rows.map((r) => headers.map((h) => r[h]).join(","))].join("\n")
+    const fields = [
+      "mode", "detection_time_ms", "recovery_time_ms", "tasks_interrupted",
+      "tasks_recovered", "completed_deliveries", "avg_delivery_time",
+      "throughput", "total_distance", "collision_events", "deadlock_events",
+    ]
+    const rows: any[] = []
+    if (expA) rows.push({ experiment: "A", ...Object.fromEntries(fields.map((f) => [f, expA[f] ?? ""])) })
+    if (expB) rows.push({ experiment: "B", ...Object.fromEntries(fields.map((f) => [f, expB[f] ?? ""])) })
+    const headers = ["experiment", ...fields]
+    const csv = [headers.join(","), ...rows.map((r) => headers.map((h) => r[h] ?? "").join(","))].join("\n")
     const blob = new Blob([csv], { type: "text/csv" })
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
