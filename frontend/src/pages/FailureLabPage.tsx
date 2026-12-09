@@ -382,7 +382,7 @@ export default function FailureLabPage() {
             <SectionTitle>Coordination Topology</SectionTitle>
             <div className="relative w-full h-[300px] bg-black/40 rounded-lg border border-steel/40">
               {/* links */}
-              <svg className="absolute inset-0" pointerEvents="none">
+              <svg className="absolute inset-0 w-full h-full" pointerEvents="none">
                 {links.map((l, i) => {
                   const from = nodes.find((n) => n.id === l.from)
                   const to = nodes.find((n) => n.id === l.to)
