@@ -1,14 +1,14 @@
-# ROUTARA 3D — Intelligent Decentralized Warehouse & Robot Coordination
+﻿# ROUTARA 3D â€” Intelligent Decentralized Warehouse & Robot Coordination
 
 **Project ID:** SIH26123  
-**Project:** ROUTARA 3D — Intelligent Decentralized Fleet Coordination for Autonomous Mobile Robots in Smart Warehouses  
+**Project:** ROUTARA 3D â€” Intelligent Decentralized Fleet Coordination for Autonomous Mobile Robots in Smart Warehouses  
 **Location:** `D:\ROUTARA-3D`
 
 ---
 
-## 🎯 What ROUTARA 3D Demonstrates
+## ðŸŽ¯ What ROUTARA 3D Demonstrates
 
-A complete, functional, server-authoritative 3D warehouse automation platform where **5 autonomous mobile robots (AMR-01…AMR-05)** independently coordinate, bid for tasks, avoid collisions, recover from failures, and complete warehouse deliveries — **without continuous human intervention**.
+A complete, functional, server-authoritative 3D warehouse automation platform where **5 autonomous mobile robots (AMR-01â€¦AMR-05)** independently coordinate, bid for tasks, avoid collisions, recover from failures, and complete warehouse deliveries â€” **without continuous human intervention**.
 
 The human operator only:
 1. Clicks **+ NEW DELIVERY**
@@ -18,64 +18,64 @@ Everything else (inventory lookup, pickup selection, robot bidding, assignment, 
 
 ---
 
-## 📁 Project Location
+## ðŸ“ Project Location
 
 All code lives in: **`D:\ROUTARA-3D`**
 
 ```
 D:\ROUTARA-3D\
-├── backend/                 # Python + FastAPI server-authoritative simulation
-│   ├── app/
-│   │   ├── main.py                  # FastAPI app + REST + WebSocket
-│   │   ├── models/                  # SQLAlchemy ORM (robots, tasks, inventory, zones, events, experiments)
-│   │   ├── schemas/                 # Pydantic request/response schemas
-│   │   ├── services/
-│   │   │   └── simulation_engine.py # Single authoritative simulation loop
-│   │   ├── simulation/
-│   │   │   └── grid.py              # 30x30 navigation grid + world<->grid conversion
-│   │   ├── pathfinding/
-│   │   │   └── astar.py             # A* pathfinding (+ alternatives)
-│   │   ├── reservations/
-│   │   │   └── reservation_table.py # Time-based MAPF reservation table
-│   │   ├── agents/
-│   │   │   └── robot_agent.py       # Decentralized robot agent (bidding, battery, route)
-│   │   ├── coordination/
-│   │   │   └── task_allocator.py    # Distributed task bidding + best-bid selection
-│   │   ├── database/                # SQLite connection + session
-│   │   ├── websocket/
-│   │   │   └── manager.py           # WebSocket broadcast manager
-│   │   └── tests/
-│   │       └── test_simulation.py   # 19 pytest tests (A*, bidding, MAPF, failures, etc.)
-│   ├── requirements.txt
-│   └── data/routara.db              # SQLite database (created at runtime)
-│
-├── frontend/                  # React + Vite + TypeScript + Tailwind + Three.js (R3F)
-│   ├── src/
-│   │   ├── main.tsx               # Entry
-│   │   ├── App.tsx                # Router (12 pages)
-│   │   ├── store/simulation.ts    # Zustand store + WS client
-│   │   ├── services/api.ts        # REST API client
-│   │   ├── types/index.ts         # TypeScript types
-│   │   ├── components/ui.tsx      # Shared UI primitives
-│   │   ├── components/Sidebar.tsx
-│   │   ├── components/Topbar.tsx
-│   │   ├── pages/                 # Overview, Warehouse, Fleet, Delivery, Tasks, Coordination,
-│   │   │                          # Communication, Failure Lab, Scenario, Analytics, Logs, Settings
-│   │   └── warehouse/WarehouseScene.tsx   # Photorealistic R3F warehouse + robots + paths
-│   ├── index.html
-│   ├── package.json
-│   ├── vite.config.ts
-│   ├── tailwind.config.js
-│   ├── postcss.config.js
-│   ├── tsconfig.json
-│   └── dist/                      # Production build output
-│
-└── README.md
+â”œâ”€â”€ backend/                 # Python + FastAPI server-authoritative simulation
+â”‚   â”œâ”€â”€ app/
+â”‚   â”‚   â”œâ”€â”€ main.py                  # FastAPI app + REST + WebSocket
+â”‚   â”‚   â”œâ”€â”€ models/                  # SQLAlchemy ORM (robots, tasks, inventory, zones, events, experiments)
+â”‚   â”‚   â”œâ”€â”€ schemas/                 # Pydantic request/response schemas
+â”‚   â”‚   â”œâ”€â”€ services/
+â”‚   â”‚   â”‚   â””â”€â”€ simulation_engine.py # Single authoritative simulation loop
+â”‚   â”‚   â”œâ”€â”€ simulation/
+â”‚   â”‚   â”‚   â””â”€â”€ grid.py              # 30x30 navigation grid + world<->grid conversion
+â”‚   â”‚   â”œâ”€â”€ pathfinding/
+â”‚   â”‚   â”‚   â””â”€â”€ astar.py             # A* pathfinding (+ alternatives)
+â”‚   â”‚   â”œâ”€â”€ reservations/
+â”‚   â”‚   â”‚   â””â”€â”€ reservation_table.py # Time-based MAPF reservation table
+â”‚   â”‚   â”œâ”€â”€ agents/
+â”‚   â”‚   â”‚   â””â”€â”€ robot_agent.py       # Decentralized robot agent (bidding, battery, route)
+â”‚   â”‚   â”œâ”€â”€ coordination/
+â”‚   â”‚   â”‚   â””â”€â”€ task_allocator.py    # Distributed task bidding + best-bid selection
+â”‚   â”‚   â”œâ”€â”€ database/                # SQLite connection + session
+â”‚   â”‚   â”œâ”€â”€ websocket/
+â”‚   â”‚   â”‚   â””â”€â”€ manager.py           # WebSocket broadcast manager
+â”‚   â”‚   â””â”€â”€ tests/
+â”‚   â”‚       â””â”€â”€ test_simulation.py   # 19 pytest tests (A*, bidding, MAPF, failures, etc.)
+â”‚   â”œâ”€â”€ requirements.txt
+â”‚   â””â”€â”€ data/routara.db              # SQLite database (created at runtime)
+â”‚
+â”œâ”€â”€ frontend/                  # React + Vite + TypeScript + Tailwind + Three.js (R3F)
+â”‚   â”œâ”€â”€ src/
+â”‚   â”‚   â”œâ”€â”€ main.tsx               # Entry
+â”‚   â”‚   â”œâ”€â”€ App.tsx                # Router (12 pages)
+â”‚   â”‚   â”œâ”€â”€ store/simulation.ts    # Zustand store + WS client
+â”‚   â”‚   â”œâ”€â”€ services/api.ts        # REST API client
+â”‚   â”‚   â”œâ”€â”€ types/index.ts         # TypeScript types
+â”‚   â”‚   â”œâ”€â”€ components/ui.tsx      # Shared UI primitives
+â”‚   â”‚   â”œâ”€â”€ components/Sidebar.tsx
+â”‚   â”‚   â”œâ”€â”€ components/Topbar.tsx
+â”‚   â”‚   â”œâ”€â”€ pages/                 # Overview, Warehouse, Fleet, Delivery, Tasks, Coordination,
+â”‚   â”‚   â”‚                          # Communication, Failure Lab, Scenario, Analytics, Logs, Settings
+â”‚   â”‚   â””â”€â”€ warehouse/WarehouseScene.tsx   # Photorealistic R3F warehouse + robots + paths
+â”‚   â”œâ”€â”€ index.html
+â”‚   â”œâ”€â”€ package.json
+â”‚   â”œâ”€â”€ vite.config.ts
+â”‚   â”œâ”€â”€ tailwind.config.js
+â”‚   â”œâ”€â”€ postcss.config.js
+â”‚   â”œâ”€â”€ tsconfig.json
+â”‚   â””â”€â”€ dist/                      # Production build output
+â”‚
+â””â”€â”€ README.md
 ```
 
 ---
 
-## 🛠 Technology Stack
+## ðŸ›  Technology Stack
 
 **Frontend:** React 18, Vite, TypeScript, Tailwind CSS, Three.js, React Three Fiber, Drei, Zustand, Framer Motion, Recharts, Lucide React, React Router
 
@@ -87,7 +87,7 @@ D:\ROUTARA-3D\
 
 ---
 
-## 🚀 Quick Start — How to Run
+## ðŸš€ Quick Start â€” How to Run
 
 ### Prerequisites
 - Node.js (v20+) + npm
@@ -116,7 +116,7 @@ Navigate to **http://localhost:5173**. The backend must be running for the 3D wa
 
 ---
 
-## 🧪 How to Test
+## ðŸ§ª How to Test
 
 ### Backend tests
 ```powershell
@@ -131,7 +131,7 @@ python -m pytest app/tests/test_simulation.py -v
 - Best-bid selection + distributed task allocation
 - Inventory lookup reserves a navigable pickup cell
 - Destination validation (valid / invalid rack cell)
-- Full simulation task lifecycle (PENDING → COMPLETED)
+- Full simulation task lifecycle (PENDING â†’ COMPLETED)
 - Battery drain & low-battery detection
 - Robot failure injection & recovery
 - Centralized controller crash + backup-controller failover
@@ -148,51 +148,51 @@ npm run build
 1. Start backend (`python -m app.main`)
 2. Start frontend (`npm run dev`)
 3. Open http://localhost:5173
-4. Click **+ NEW DELIVERY** → pick a destination → **Confirm Delivery**
+4. Click **+ NEW DELIVERY** â†’ pick a destination â†’ **Confirm Delivery**
 5. Watch robots bid, get assigned, pick up cargo, follow glowing cyan paths, and deliver
-6. Go to **Failure Resilience Lab** → run Centralized and Decentralized experiments → inject failures → recover → compare metrics
+6. Go to **Failure Resilience Lab** â†’ run Centralized and Decentralized experiments â†’ inject failures â†’ recover â†’ compare metrics
 7. Export CSV/JSON results
 
 ---
 
-## 🔑 Key Features (All Functional)
+## ðŸ”‘ Key Features (All Functional)
 
 | Feature | Status |
 |---------|--------|
-| Photorealistic 3D warehouse (racks, pallets, boxes, columns, trusses, lights) | ✅ |
-| Glowing cyan-blue navigation paths (actual A* routes) | ✅ |
-| 5 realistic robots with cargo, LiDAR, headlights, status lights | ✅ |
-| Manual destination selection (3D click / predefined / coordinates) | ✅ |
-| Automatic inventory lookup + pickup selection | ✅ |
-| Distributed robot bidding + automatic assignment | ✅ |
-| A* pathfinding + MAPF time-based reservations | ✅ |
-| Collision prevention (same-cell, head-on, edge-swap) | ✅ |
-| Deadlock detection & recovery | ✅ |
-| Dynamic rerouting on reservation conflicts | ✅ |
-| Battery management + charging stations | ✅ |
-| Robot failure detection + recovery + task redistribution | ✅ |
-| Centralized mode + backup controller + failover | ✅ |
-| **Failure Resilience Lab** (centralized vs decentralized, live metrics, CSV/JSON export) | ✅ |
-| Fleet management + individual robot monitor + activity timelines | ✅ |
-| Communication network visualization | ✅ |
-| Dashboard, analytics, logs, scenario simulator | ✅ |
-| WebSocket real-time state sync (server-authoritative) | ✅ |
-| SQLite persistence | ✅ |
+| Photorealistic 3D warehouse (racks, pallets, boxes, columns, trusses, lights) | âœ… |
+| Glowing cyan-blue navigation paths (actual A* routes) | âœ… |
+| 5 realistic robots with cargo, LiDAR, headlights, status lights | âœ… |
+| Manual destination selection (3D click / predefined / coordinates) | âœ… |
+| Automatic inventory lookup + pickup selection | âœ… |
+| Distributed robot bidding + automatic assignment | âœ… |
+| A* pathfinding + MAPF time-based reservations | âœ… |
+| Collision prevention (same-cell, head-on, edge-swap) | âœ… |
+| Deadlock detection & recovery | âœ… |
+| Dynamic rerouting on reservation conflicts | âœ… |
+| Battery management + charging stations | âœ… |
+| Robot failure detection + recovery + task redistribution | âœ… |
+| Centralized mode + backup controller + failover | âœ… |
+| **Failure Resilience Lab** (centralized vs decentralized, live metrics, CSV/JSON export) | âœ… |
+| Fleet management + individual robot monitor + activity timelines | âœ… |
+| Communication network visualization | âœ… |
+| Dashboard, analytics, logs, scenario simulator | âœ… |
+| WebSocket real-time state sync (server-authoritative) | âœ… |
+| SQLite persistence | âœ… |
 
 ---
 
-## 🏆 Hackathon Demonstration — Failure Resilience Lab
+## ðŸ† Hackathon Demonstration â€” Failure Resilience Lab
 
 This is the technical highlight. Navigate to **Failure Resilience Lab**:
 
-- **Experiment A (Centralized):** 5 robots + primary controller + backup controller. Click **CRASH PRIMARY CONTROLLER** → controller fails → robots wait → backup controller takes over (failover) → operations resume. Measures detection/failover/recovery time.
-- **Experiment B (ROUTARA Decentralized):** 5 independent agents with peer-to-peer communication and MAPF reservations. Click **SIMULATE ROBOT AGENT FAILURE** → pick a robot → it goes FAILED (red) → remaining agents detect it → redistribute its unfinished task via distributed bidding → reroute → remaining 4 robots continue deliveries.
+- **Experiment A (Centralized):** 5 robots + primary controller + backup controller. Click **CRASH PRIMARY CONTROLLER** â†’ controller fails â†’ robots wait â†’ backup controller takes over (failover) â†’ operations resume. Measures detection/failover/recovery time.
+- **Experiment B (ROUTARA Decentralized):** 5 independent agents with peer-to-peer communication and MAPF reservations. Click **SIMULATE ROBOT AGENT FAILURE** â†’ pick a robot â†’ it goes FAILED (red) â†’ remaining agents detect it â†’ redistribute its unfinished task via distributed bidding â†’ reroute â†’ remaining 4 robots continue deliveries.
 
 Both experiments share identical initial conditions (5 robots, 5 tasks, same warehouse). Results are **measured from actual simulation data**, not hardcoded. Export to CSV/JSON.
 
 ---
 
-## 📡 API Endpoints
+## ðŸ“¡ API Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -222,7 +222,7 @@ Both experiments share identical initial conditions (5 robots, 5 tasks, same war
 
 ---
 
-## 📊 Data Consistency
+## ðŸ“Š Data Consistency
 
 - **Single authoritative simulation state** lives in the backend `SimulationEngine`.
 - Robot positions, tasks, routes, battery, reservations, and events are updated server-side and broadcast over WebSocket every tick.
@@ -231,7 +231,7 @@ Both experiments share identical initial conditions (5 robots, 5 tasks, same war
 
 ---
 
-## ✅ Completed Features
+## âœ… Completed Features
 
 - Full 3D photorealistic warehouse + 5 robots + cargo + navigation paths
 - Manual delivery destination selection (3 methods)
@@ -244,14 +244,14 @@ Both experiments share identical initial conditions (5 robots, 5 tasks, same war
 - Dashboard, fleet, delivery, tasks, coordination, communication, analytics, logs, scenario, settings
 - 19 passing backend tests; production frontend build
 
-## 🚀 Deployment
+## ðŸš€ Deployment
 
 ### Live right now
 
 | Part | URL |
 |------|-----|
 | Frontend (Vercel, public) | https://routara-3d.vercel.app |
-| Backend (FastAPI + WebSocket) | `https://javascript-languages-screw-medium.trycloudflare.com` (temporary Cloudflare tunnel to this machine) |
+| Backend (FastAPI + WebSocket) | `https://niagara-random-administration-trainers.trycloudflare.com` (temporary Cloudflare tunnel to this machine) |
 | Source | https://github.com/sivapamarthi888-png/routara-3d |
 
 > **Tunnel caveat:** the backend URL above is a `trycloudflare` quick tunnel bound to the
@@ -275,7 +275,7 @@ Both experiments share identical initial conditions (5 robots, 5 tasks, same war
 > npx vercel --prod
 > ```
 >
-> For a permanent URL, deploy the backend to Render (§1 below) — same two env vars,
+> For a permanent URL, deploy the backend to Render (Â§1 below) â€” same two env vars,
 > with `https://<service>.onrender.com` and `wss://<service>.onrender.com/ws`.
 
 ### Architecture of the deployment
@@ -292,13 +292,13 @@ The app has two runtimes with different hosting needs:
 ### 1. Deploy the backend (Render example)
 
 1. Push the repo to GitHub.
-2. In Render, choose **New → Blueprint** and connect the repo. `render.yaml` and `backend/Dockerfile` are included, so it builds automatically.
+2. In Render, choose **New â†’ Blueprint** and connect the repo. `render.yaml` and `backend/Dockerfile` are included, so it builds automatically.
 3. After the first deploy, note the public URL, e.g. `https://routara-3d-backend.onrender.com`.
 4. Confirm it is healthy: open `/health` (should return `{"status":"healthy"}`).
 
 ### 2. Deploy the frontend (Vercel)
 
-1. In Vercel, **Add New → Project** and import the same repo.
+1. In Vercel, **Add New â†’ Project** and import the same repo.
 2. Set **Root Directory** to `frontend` (Vercel auto-detects Vite via `vercel.json`).
 3. Add environment variables:
 
@@ -307,7 +307,7 @@ The app has two runtimes with different hosting needs:
    VITE_WS_URL   = wss://routara-3d-backend.onrender.com/ws
    ```
 
-   Use `https://` and `wss://` — plain `http://`/`ws://` is blocked by browsers on an HTTPS site.
+   Use `https://` and `wss://` â€” plain `http://`/`ws://` is blocked by browsers on an HTTPS site.
 4. Deploy. Vercel serves the SPA and rewrites deep links to `index.html`.
 
 ### 3. CLI alternative
@@ -325,16 +325,17 @@ docker run -p 8000:8000 -e PORT=8000 routara-backend
 
 ---
 
-## ⚠ Known Limitations
+## âš  Known Limitations
 
-- A delivery to a far zone takes real simulated time (travel is not teleportation) — allow ~20–30 s for end-to-end completion.
+- A delivery to a far zone takes real simulated time (travel is not teleportation) â€” allow ~20â€“30 s for end-to-end completion.
 - Frontend Vitest/React Testing Library unit tests are scaffolded but not yet authored (priority was functional backend + end-to-end).
 - Textures are procedurally generated (canvas-based) for realistic industrial look without external asset dependencies.
 - Centralized mode uses the same agent backbone with a primary/backup controller overlay; both modes have reasonable recovery.
 
 ---
 
-## 👤 Author
+## ðŸ‘¤ Author
 
-ROUTARA 3D — SIH26123 — Smart India Hackathon  
+ROUTARA 3D â€” SIH26123 â€” Smart India Hackathon  
 Built as a complete, demonstrable decentralized warehouse automation platform.
+
