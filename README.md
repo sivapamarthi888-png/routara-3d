@@ -251,7 +251,7 @@ Both experiments share identical initial conditions (5 robots, 5 tasks, same war
 | Part | URL |
 |------|-----|
 | Frontend (Vercel, public) | https://routara-3d.vercel.app |
-| Backend (FastAPI + WebSocket) | `https://teenage-donation-document-lancaster.trycloudflare.com` (temporary Cloudflare tunnel to this machine) |
+| Backend (FastAPI + WebSocket) | `https://javascript-languages-screw-medium.trycloudflare.com` (temporary Cloudflare tunnel to this machine) |
 | Source | https://github.com/sivapamarthi888-png/routara-3d |
 
 > **Tunnel caveat:** the backend URL above is a `trycloudflare` quick tunnel bound to the
