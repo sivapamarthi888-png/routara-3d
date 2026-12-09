@@ -764,6 +764,19 @@ class SimulationEngine:
             agent.z += (dz / dist) * step
             agent.distance_travelled += step
             self.total_distance += step
+        # Real peer telemetry: while a robot is driving, broadcast its live
+        # position/progress so the operator can watch inter-robot comms.
+        now_ts = time.time()
+        if now_ts - getattr(agent, "_last_peer_broadcast", 0.0) > 2.5:
+            agent._last_peer_broadcast = now_ts
+            total = max(1, len(agent.route))
+            pct = int(min(100, (agent.route_index / total) * 100))
+            goal = agent.delivery_label or (f"pickup R{agent.pickup_row}" if agent.pickup_row is not None else "route")
+            self._log_event(
+                "PEER_UPDATE", robot_id=agent.robot_id, task_id=agent.current_task_id,
+                description=(f"{agent.robot_id} → fleet: at R{agent.row} C{agent.col}, "
+                             f"{pct}% en route to {goal}"),
+            )
         # cell-level reservation check for target
         agent.consume_battery(step / CELL_SIZE, carrying_cargo=agent.cargo_id is not None)
 

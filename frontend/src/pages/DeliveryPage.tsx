@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react"
+import { useNavigate } from "react-router-dom"
 import { useSimStore } from "@/store/simulation"
-import { listTasks, createTask, cancelTask } from "@/services/api"
-import { Panel, SectionTitle, Divider, Btn, Badge } from "@/components/ui"
-import { Truck, Package, Clock, AlertCircle, RefreshCw, Bot } from "lucide-react"
+import { listTasks, createDelivery, cancelTask, listLocations, simStart, simState } from "@/services/api"
+import { Panel, SectionTitle, Divider, Btn, Badge, InputField } from "@/components/ui"
+import { Truck, Package, Clock, AlertCircle, RefreshCw, Bot, Plus, X } from "lucide-react"
 
 const STATUS_COLOR: Record<string, string> = {
   PENDING: "bg-amber-500/20 text-amber-400 border border-amber-500/30",
@@ -18,31 +19,89 @@ const STATUS_COLOR: Record<string, string> = {
   FAILED: "bg-rose-600/20 text-rose-400 border border-rose-600/30",
 }
 
+type Location = { zone_id: string; label: string; x: number; z: number; row: number; col: number }
+
 export default function DeliveryPage() {
-  const { tasks, setTasks } = useSimStore()
+  const navigate = useNavigate()
+  const { tasks, setTasks, setSelectedTask } = useSimStore()
   const [list, setList] = useState<any[]>([])
+  const [open, setOpen] = useState(false)
+  const [locations, setLocations] = useState<Location[]>([])
+  const [creating, setCreating] = useState(false)
+  const [form, setForm] = useState({
+    cargo_name: "Electronics Carton",
+    cargo_type: "package",
+    quantity: 1,
+    weight: 1.0,
+    priority: 3,
+    zone_id: "",
+  })
+
+  const load = async () => {
+    try {
+      const d = await listTasks()
+      setList(d)
+      setTasks(d)
+    } catch {}
+  }
 
   useEffect(() => {
     load()
   }, [])
+
   useEffect(() => {
     if (tasks.length) setList(tasks)
   }, [tasks])
 
-  const load = async () => {
-    try { const d = await listTasks(); setList(d); setTasks(d) } catch {}
-  }
+  useEffect(() => {
+    listLocations()
+      .then((locs: Location[]) => {
+        const valid = Array.isArray(locs) ? locs : []
+        setLocations(valid)
+        if (valid.length) setForm((f) => ({ ...f, zone_id: f.zone_id || valid[0].zone_id }))
+      })
+      .catch(() => {})
+  }, [])
+
+  const selectedZone = locations.find((l) => l.zone_id === form.zone_id) || locations[0]
 
   const handleCreate = async () => {
-    const name = prompt("Cargo name:")
-    if (!name) return
-    const type = prompt("Cargo type (package/pallet):", "package") || "package"
-    const qty = Number(prompt("Quantity:", "1")) || 1
-    const prio = Number(prompt("Priority (1-5):", "3")) || 3
+    if (!selectedZone) {
+      alert("No valid delivery zones available from the backend.")
+      return
+    }
+    setCreating(true)
     try {
-      await createTask({ cargo_name: name, cargo_type: type, quantity: qty, priority: prio, destination_label: "DELIVERY-ZONE-01", destination_method: "predefined", destination_row: 2, destination_col: 5, destination_x: -22, destination_z: -26 })
-      load()
-    } catch (e: any) { alert(e.message) }
+      const res = await createDelivery({
+        cargo_name: form.cargo_name,
+        cargo_type: form.cargo_type,
+        quantity: form.quantity,
+        weight: form.weight,
+        priority: form.priority,
+        destination_x: selectedZone.x,
+        destination_z: selectedZone.z,
+        destination_row: selectedZone.row,
+        destination_col: selectedZone.col,
+        destination_label: selectedZone.label,
+        destination_method: "predefined",
+      } as any)
+
+      setSelectedTask(res.task_id)
+      setOpen(false)
+      await load()
+
+      // Make sure the fleet is actually executing this delivery, then take the
+      // operator straight to the Failure Lab so they can watch the robot stream.
+      try {
+        const st = await simState()
+        if (!st?.running) await simStart(st?.mode || "DECENTRALIZED")
+      } catch {}
+      navigate("/failure-lab")
+    } catch (e: any) {
+      alert("Could not create delivery: " + (e?.message || e))
+    } finally {
+      setCreating(false)
+    }
   }
 
   const handleCancel = async (id: string) => {
@@ -67,7 +126,7 @@ export default function DeliveryPage() {
           <p className="text-sm text-gray-400">Create and track warehouse deliveries. Operator picks the destination; robots handle the rest.</p>
         </div>
         <div className="flex gap-2">
-          <Btn onClick={handleCreate} variant="primary" icon={<Truck size={16} />}>+ New Delivery</Btn>
+          <Btn onClick={() => setOpen(true)} variant="primary" icon={<Truck size={16} />}>+ New Delivery</Btn>
           <Btn variant="ghost" onClick={load} icon={<RefreshCw size={16} />}>Refresh</Btn>
         </div>
       </div>
@@ -108,12 +167,80 @@ export default function DeliveryPage() {
                 </tr>
               ))}
               {list.length === 0 && (
-                <tr><td colSpan={8} className="py-8 text-center text-gray-500 text-xs">No deliveries yet. Create one from the Warehouse page.</td></tr>
+                <tr><td colSpan={8} className="py-8 text-center text-gray-500 text-xs">No deliveries yet. Create one above.</td></tr>
               )}
             </tbody>
           </table>
         </div>
       </Panel>
+
+      {/* New delivery modal */}
+      {open && (
+        <div className="fixed inset-0 z-50">
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setOpen(false)} />
+          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[460px] max-h-[85vh] overflow-y-auto bg-graphite-light border border-steel/50 rounded-2xl shadow-2xl p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                <Plus size={20} className="text-cyan-400" /> New Delivery
+              </h3>
+              <button onClick={() => setOpen(false)} className="text-gray-500 hover:text-white">
+                <X size={18} />
+              </button>
+            </div>
+            <Divider />
+            <div className="grid gap-3">
+              <div>
+                <label className="text-xs text-gray-400 block mb-1">Cargo Name</label>
+                <InputField value={form.cargo_name} onChange={(e) => setForm({ ...form, cargo_name: e.target.value })} />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-gray-400 block mb-1">Cargo Type</label>
+                  <select className="input-field" value={form.cargo_type} onChange={(e) => setForm({ ...form, cargo_type: e.target.value })}>
+                    <option>package</option>
+                    <option>pallet</option>
+                    <option>carton</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-gray-400 block mb-1">Priority</label>
+                  <select className="input-field" value={form.priority} onChange={(e) => setForm({ ...form, priority: Number(e.target.value) })}>
+                    {[1, 2, 3, 4, 5].map((p) => <option key={p}>{p}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-gray-400 block mb-1">Quantity</label>
+                  <InputField type="number" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: Number(e.target.value) || 1 })} />
+                </div>
+                <div>
+                  <label className="text-xs text-gray-400 block mb-1">Weight (kg)</label>
+                  <InputField type="number" value={form.weight} onChange={(e) => setForm({ ...form, weight: Number(e.target.value) || 1 })} />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs text-gray-400 block mb-1">Destination</label>
+                <select className="input-field" value={form.zone_id} onChange={(e) => setForm({ ...form, zone_id: e.target.value })}>
+                  {locations.map((l) => (
+                    <option key={l.zone_id} value={l.zone_id}>
+                      {l.label} (R{l.row} C{l.col})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3 text-[11px] text-gray-400">
+                After confirming, the Failure Resilience Lab opens automatically with the live 3D delivery
+                and the robot-to-robot communication feed.
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <Btn onClick={() => setOpen(false)} variant="ghost">Cancel</Btn>
+                <Btn onClick={handleCreate} variant="primary" disabled={creating || !selectedZone}>
+                  {creating ? "Dispatching…" : "Confirm & Watch Delivery"}
+                </Btn>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -17,6 +17,7 @@ import { Html, Line, OrbitControls } from "@react-three/drei"
 import { useSimStore } from "@/store/simulation"
 import type { Robot } from "@/types"
 import { listLocations, validateDestination } from "@/services/api"
+import { CAMERA_EVENT } from "@/warehouse/camera"
 
 // ---------- Grid / world conversion (must match backend app/simulation/grid.py) ----------
 export const GRID_ROWS = 30
@@ -833,40 +834,93 @@ function WarehouseDetails() {
 }
 
 // ---------- Camera controls ----------
-// Scroll rotates the view around the warehouse a full 360°, drag also orbits.
-// Ctrl/⌘ + scroll dollies in/out.
-function WheelOrbit() {
+// Drag and scroll both orbit a full 360°; the on-screen buttons drive the same
+// rig so the view can never get stuck in a front-only angle. Ctrl/⌘ + scroll
+// dollies in/out.
+function FrameLimiter({ active }: { active: boolean }) {
+  const advance = useThree((s) => s.advance)
+
+  useEffect(() => {
+    if (!active) return
+    let raf = 0
+    let last = 0
+    const loop = (t: number) => {
+      raf = requestAnimationFrame(loop)
+      // 30 fps is ample for 10 Hz telemetry and keeps the GPU/CPU free for the
+      // rest of the browser (other tabs stay responsive).
+      if (t - last < 33) return
+      last = t
+      advance(t / 1000)
+    }
+    raf = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(raf)
+  }, [active, advance])
+
+  return null
+}
+
+function CameraRig() {
   const { camera, gl, controls } = useThree()
+  const auto = useRef(false)
+
+  const orbit = useCallback(
+    (dTheta: number, dPhi: number, zoomFactor = 1) => {
+      const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
+      const target = anyControls?.target ? anyControls.target.clone() : new THREE.Vector3(0, 1, 10)
+      const offset = camera.position.clone().sub(target)
+      const sph = new THREE.Spherical().setFromVector3(offset)
+      sph.theta += dTheta
+      sph.phi = THREE.MathUtils.clamp(sph.phi + dPhi, 0.12, 1.5)
+      offset.setFromSpherical(sph)
+      if (zoomFactor !== 1) offset.setLength(THREE.MathUtils.clamp(offset.length() * zoomFactor, 14, 130))
+      camera.position.copy(target).add(offset)
+      camera.lookAt(target)
+      anyControls?.update?.()
+    },
+    [camera, controls]
+  )
 
   useEffect(() => {
     const el = gl.domElement
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
-      const t = anyControls?.target ? anyControls.target.clone() : new THREE.Vector3(0, 1, 10)
-      const offset = camera.position.clone().sub(t)
-
       if (e.ctrlKey || e.metaKey) {
-        const dist = THREE.MathUtils.clamp(
-          offset.length() * (1 + Math.sign(e.deltaY) * 0.12),
-          14,
-          120
-        )
-        offset.setLength(dist)
-        camera.position.copy(t).add(offset)
+        orbit(0, 0, 1 + Math.sign(e.deltaY) * 0.12)
       } else {
-        const sph = new THREE.Spherical().setFromVector3(offset)
-        sph.theta -= e.deltaY * 0.0028
-        sph.phi = THREE.MathUtils.clamp(sph.phi + e.deltaX * 0.0028, 0.12, 1.5)
-        offset.setFromSpherical(sph)
-        camera.position.copy(t).add(offset)
+        orbit(-e.deltaY * 0.0028, e.deltaX * 0.0028)
       }
-      camera.lookAt(t)
-      anyControls?.update?.()
     }
     el.addEventListener("wheel", onWheel, { passive: false })
     return () => el.removeEventListener("wheel", onWheel)
-  }, [camera, gl, controls])
+  }, [gl, orbit])
+
+  useEffect(() => {
+    const onCommand = (event: Event) => {
+      const action = (event as CustomEvent<{ action: string }>).detail?.action
+      if (!action) return
+      if (action === "left") orbit(-0.42, 0)
+      else if (action === "right") orbit(0.42, 0)
+      else if (action === "up") orbit(0, -0.16)
+      else if (action === "down") orbit(0, 0.16)
+      else if (action === "zoomIn") orbit(0, 0, 0.85)
+      else if (action === "zoomOut") orbit(0, 0, 1.18)
+      else if (action === "auto") auto.current = !auto.current
+      else if (action === "reset") {
+        auto.current = false
+        const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
+        anyControls?.target?.set(0, 1, 10)
+        camera.position.set(24, 26, 52)
+        camera.lookAt(0, 1, 10)
+        anyControls?.update?.()
+      }
+    }
+    window.addEventListener(CAMERA_EVENT, onCommand)
+    return () => window.removeEventListener(CAMERA_EVENT, onCommand)
+  }, [camera, controls, orbit])
+
+  useFrame((_, delta) => {
+    if (auto.current) orbit(delta * 0.55, 0)
+  })
 
   return null
 }
@@ -1031,8 +1085,8 @@ export default function InteractiveWarehouse() {
   return (
     <Canvas
       shadows
-      frameloop={visible ? "always" : "never"}
-      dpr={[1, 1.5]}
+      frameloop="never"
+      dpr={[1, 1.35]}
       performance={{ min: 0.5 }}
       camera={{ position: [24, 26, 52], fov: 52, near: 0.1, far: 360 }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
@@ -1056,7 +1110,8 @@ export default function InteractiveWarehouse() {
         dampingFactor={0.08}
         enableDamping
       />
-      <WheelOrbit />
+      <FrameLimiter active={visible} />
+      <CameraRig />
       <Scene
         robots={robots}
         showPaths={showPaths}

@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react"
 import { useSimStore } from "@/store/simulation"
 import { useNavigate } from "react-router-dom"
 import InteractiveWarehouse from "@/warehouse/WarehouseScene"
+import CameraButtons from "@/warehouse/CameraButtons"
 import { createDelivery, listLocations } from "@/services/api"
 import {
   Panel,
@@ -285,10 +286,13 @@ export default function WarehousePage() {
         </div>
       </div>
 
-      {/* Camera help */}
+      {/* Camera help + explicit orbit controls */}
+      <div className="absolute bottom-16 left-3 z-30">
+        <CameraButtons />
+      </div>
       <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
         <div className="rounded-full border border-steel/40 bg-graphite/85 backdrop-blur px-3 py-1 text-[10px] text-gray-400">
-          Drag to orbit · Scroll to rotate 360° · Ctrl + scroll to zoom · Right-drag to pan
+          Drag or scroll to orbit 360° · Ctrl + scroll to zoom · Right-drag to pan
         </div>
       </div>
 

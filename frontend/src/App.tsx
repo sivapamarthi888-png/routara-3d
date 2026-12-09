@@ -4,7 +4,7 @@ import { useSimStore } from "@/store/simulation"
 import { connectWebSocket, simStart, simState, health } from "@/services/api"
 import Sidebar from "@/components/Sidebar"
 import Topbar from "@/components/Topbar"
-import { Truck, Bot, Package, Activity, Network, ShieldAlert, LayoutDashboard, BarChart, FileText, Settings, AlertTriangle, Monitor, FlaskConical } from "lucide-react"
+import { Truck, Bot, Package, Activity, Network, ShieldAlert, LayoutDashboard, BarChart, FileText, Settings, AlertTriangle, Monitor } from "lucide-react"
 
 const PAGES: { id: string; label: string; icon: React.ElementType; path: string }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard, path: "/" },
@@ -19,7 +19,6 @@ const PAGES: { id: string; label: string; icon: React.ElementType; path: string 
   { id: "analytics", label: "Analytics", icon: BarChart, path: "/analytics" },
   { id: "logs", label: "System Logs", icon: FileText, path: "/logs" },
   { id: "settings", label: "Settings", icon: Settings, path: "/settings" },
-  { id: "tests", label: "Test Cases", icon: FlaskConical, path: "/tests" },
 ]
 
 export default function App() {
@@ -90,7 +89,6 @@ function PageStub({ id }: { id: string }) {
     case "analytics": return <AnalyticsPage />
     case "logs": return <LogsPage />
     case "settings": return <SettingsPage />
-    case "tests": return <TestsPage />
     default: return <OverviewPage />
   }
 }
@@ -108,4 +106,3 @@ const ScenarioPage = lazy(() => import("@/pages/ScenarioPage"))
 const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage"))
 const LogsPage = lazy(() => import("@/pages/LogsPage"))
 const SettingsPage = lazy(() => import("@/pages/SettingsPage"))
-const TestsPage = lazy(() => import("@/pages/TestsPage"))

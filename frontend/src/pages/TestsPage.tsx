@@ -29,7 +29,7 @@ const ZONES = [
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-export default function TestsPage() {
+export function DeliveryTestPanel() {
   const { setState, connected } = useSimStore()
   const [running, setRunning] = useState<Mode | null>(null)
   const [results, setResults] = useState<RunResult[]>([])
@@ -186,7 +186,7 @@ export default function TestsPage() {
   const lastByMode = (m: Mode) => results.find((r) => r.mode === m)
 
   return (
-    <div className="h-full w-full overflow-y-auto p-6">
+    <div className="space-y-6">
       <div className="flex items-end justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-white">Test Cases</h1>
@@ -326,6 +326,14 @@ export default function TestsPage() {
           </div>
         </Panel>
       </div>
+    </div>
+  )
+}
+
+export default function TestsPage() {
+  return (
+    <div className="h-full w-full overflow-y-auto p-6">
+      <DeliveryTestPanel />
     </div>
   )
 }

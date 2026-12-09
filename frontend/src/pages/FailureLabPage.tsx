@@ -11,9 +11,11 @@ import {
 } from "@/services/api"
 import { Panel, SectionTitle, Divider, StatCard, Btn } from "@/components/ui"
 import InteractiveWarehouse from "@/warehouse/WarehouseScene"
+import CameraButtons from "@/warehouse/CameraButtons"
+import { DeliveryTestPanel } from "@/pages/TestsPage"
 import {
   ShieldAlert, Play, Pause, RefreshCw, AlertCircle, ShieldCheck,
-  Download, BarChart, Activity, Monitor, Cpu, Network,
+  Download, BarChart, Activity, Monitor, Cpu, Network, Radio, Truck, X, MessageSquare,
 } from "lucide-react"
 
 type Mode = "CENTRALIZED" | "DECENTRALIZED"
@@ -24,8 +26,9 @@ const NODE_POSITIONS = [
 ]
 
 export default function FailureLabPage() {
-  const { setSpeed, simSpeed, setSelectedRobot, robots } = useSimStore()
+  const { setSpeed, simSpeed, setSelectedRobot, robots, sim, tasks, selectedTask, setSelectedTask } = useSimStore()
   const [mode, setMode] = useState<Mode>("DECENTRALIZED")
+  const [trackOnly, setTrackOnly] = useState(true)
   const [expA, setExpA] = useState<any>(null)
   const [expB, setExpB] = useState<any>(null)
   const [currentExp, setCurrentExp] = useState<any>(null)
@@ -204,6 +207,21 @@ export default function FailureLabPage() {
     return { x: 40 + p.x * 3.6, y: 25 + p.y * 2.6 }
   }
 
+  // Live robot-to-robot traffic, straight from the WebSocket state snapshot.
+  const events = sim?.recent_events || []
+  const tracked = tasks.find((t) => t.task_id === selectedTask)
+  const feed = (selectedTask && trackOnly
+    ? events.filter((e) => e.task_id === selectedTask)
+    : events
+  ).slice(-80).reverse()
+  const commColor = (type: string) => {
+    if (type.includes("COLLISION") || type.includes("FAIL")) return "text-rose-400"
+    if (type.includes("HANDOFF") || type.includes("REDISTRIBUT") || type.includes("CANCEL")) return "text-amber-400"
+    if (type.includes("ASSIGNED") || type.includes("COMPLETED") || type.includes("PICKUP")) return "text-emerald-400"
+    if (type.includes("BID") || type.includes("DISPATCH") || type.includes("PEER")) return "text-cyan-400"
+    return "text-gray-400"
+  }
+
   return (
     <div className="h-full w-full overflow-y-auto p-4 lg:p-6">
       <div className="mb-4">
@@ -220,6 +238,9 @@ export default function FailureLabPage() {
             <SectionTitle>Live 3D Warehouse</SectionTitle>
             <div className="flex-1 relative bg-black/40 rounded-lg border border-steel/40 overflow-hidden">
               <InteractiveWarehouse />
+              <div className="absolute bottom-2 left-2 z-10">
+                <CameraButtons />
+              </div>
             </div>
             <div className="mt-3 flex gap-2">
               <Btn onClick={() => setMode("CENTRALIZED")} size="small" variant={mode === "CENTRALIZED" ? "primary" : "ghost"}>
@@ -228,6 +249,63 @@ export default function FailureLabPage() {
               <Btn onClick={() => setMode("DECENTRALIZED")} size="small" variant={mode === "DECENTRALIZED" ? "primary" : "ghost"}>
                 ROUTARA Decentralized
               </Btn>
+            </div>
+          </Panel>
+
+          <Panel className="p-4">
+            <div className="flex items-center gap-2 mb-2">
+              <Radio size={16} className="text-cyan-400" />
+              <SectionTitle>Robot Communication</SectionTitle>
+              <span className="ml-auto text-[10px] text-gray-500">live</span>
+            </div>
+
+            {tracked && (
+              <div className="mb-2 rounded-lg border border-cyan-500/40 bg-cyan-500/10 p-2">
+                <div className="flex items-center gap-2">
+                  <Truck size={13} className="text-cyan-400" />
+                  <span className="text-[11px] font-mono text-cyan-300">{tracked.task_id}</span>
+                  <span className="text-[10px] text-gray-400">{tracked.status}</span>
+                  <span className="text-[10px] text-gray-400">
+                    {tracked.assigned_robot_id ? `· ${tracked.assigned_robot_id}` : "· awaiting bid"}
+                  </span>
+                  <button
+                    onClick={() => setSelectedTask(null)}
+                    className="ml-auto text-gray-500 hover:text-white"
+                    title="Stop tracking this delivery"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                <div className="mt-1 text-[10px] text-gray-500">
+                  Destination {tracked.destination_label || `R${tracked.destination_row} C${tracked.destination_col}`}
+                  {tracked.assigned_robot_id ? ` · robot en route` : ""}
+                </div>
+                <label className="mt-2 flex items-center gap-2 text-[10px] text-gray-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={trackOnly}
+                    onChange={(e) => setTrackOnly(e.target.checked)}
+                    className="accent-cyan-500"
+                  />
+                  Show only this delivery's robot messages
+                </label>
+              </div>
+            )}
+
+            <div className="max-h-64 overflow-y-auto rounded-lg border border-steel/30 bg-black/40 p-2 space-y-1 font-mono text-[10px]">
+              {feed.map((e, i) => (
+                <div key={`${e.timestamp}-${i}`} className="leading-snug">
+                  <span className="text-gray-600">[{new Date(e.timestamp).toLocaleTimeString()}]</span>{" "}
+                  <span className={commColor(e.event_type)}>{e.event_type}</span>{" "}
+                  {e.robot_id && <span className="text-cyan-300">{e.robot_id}</span>}{" "}
+                  <span className="text-gray-400">{e.description}</span>
+                </div>
+              ))}
+              {feed.length === 0 && (
+                <div className="text-gray-500">
+                  {selectedTask ? "Waiting for this delivery's robot traffic…" : "Start a delivery to see live robot messages."}
+                </div>
+              )}
             </div>
           </Panel>
 
@@ -386,6 +464,10 @@ export default function FailureLabPage() {
             </Panel>
           ) : null}
         </div>
+      </div>
+
+      <div className="mt-6">
+        <DeliveryTestPanel />
       </div>
     </div>
   )
