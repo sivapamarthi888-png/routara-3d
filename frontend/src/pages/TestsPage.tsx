@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useSimStore } from "@/store/simulation"
-import { createDelivery, simStart, simState } from "@/services/api"
+import { createDelivery, simStart, simReset, simState } from "@/services/api"
 import { Panel, SectionTitle, Divider, Badge, Btn } from "@/components/ui"
 import { FlaskConical, Play, CheckCircle2, XCircle, Loader2, Cpu, Network } from "lucide-react"
 
@@ -54,6 +54,8 @@ export default function TestsPage() {
 
     try {
       append(`Starting ${mode.toLowerCase()} simulation…`)
+      append("Clearing prior tasks and returning the fleet to staging…")
+      await simReset()
       await simStart(mode)
       append("Simulation started. Capturing fleet baseline…")
       const before = await simState()

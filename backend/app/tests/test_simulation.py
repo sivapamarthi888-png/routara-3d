@@ -426,6 +426,23 @@ def test_cancel_any_active_task_clears_robot_and_route():
     assert eng.cancel_task(task_id) is False
 
 
+def test_reset_clears_tasks_and_returns_fleet_to_staging():
+    eng = _fleet_engine("CENTRALIZED")
+    task_id = _place_single_order(eng)
+    for _ in range(3):
+        eng._process_pending_tasks()
+    assert eng.tasks
+    assert any(a.current_task_id for a in eng.agents.values())
+
+    eng.reset()
+    assert eng.tasks == {}
+    for agent in eng.agents.values():
+        assert agent.current_task_id is None
+        assert not agent.has_route()
+        assert agent.state == "IDLE"
+        assert (agent.row, agent.col) in [(28, 4), (28, 11), (28, 18), (28, 25), (28, 7)]
+
+
 if __name__ == "__main__":
     test_grid_dimensions()
     test_world_grid_conversion()

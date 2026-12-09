@@ -304,6 +304,44 @@ class SimulationEngine:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=5.0)
 
+    def reset(self) -> None:
+        """Return the fleet to its staging row and drop all live tasks.
+
+        Used by the automated test runner so each centralized/decentralized run
+        starts from an identical, empty workload instead of inheriting tasks from
+        earlier experiments (which made "one order" look like fleet-wide motion).
+        """
+        start_positions = [(28, 4), (28, 11), (28, 18), (28, 25), (28, 7)]
+        with self._lock:
+            for idx, (robot_id, agent) in enumerate(sorted(self.agents.items())):
+                row, col = start_positions[idx % len(start_positions)]
+                agent.set_position(row, col)
+                agent.battery = 100.0
+                agent.health = "healthy"
+                agent.communication_status = "online"
+                agent.current_task_id = None
+                agent.cargo_id = None
+                agent.cargo_quantity = 0
+                agent.pickup_row = agent.pickup_col = None
+                agent.delivery_row = agent.delivery_col = None
+                agent.delivery_label = None
+                agent.clear_route()
+                agent.set_state("IDLE")
+                self.reservation_table.release_all_for_robot(robot_id)
+            self.tasks.clear()
+            self.interrupted_task_ids.clear()
+            self.collision_events = 0
+            self.deadlock_events = 0
+            self.failure_injected_at = None
+            self.failure_detected_at = None
+            self.last_recovery_at = None
+            self._baseline = {
+                "completed": 0.0,
+                "distance": float(self.total_distance),
+                "energy": float(self.total_energy),
+            }
+        self._log_event("FLEET_RESET", description="Fleet returned to staging; task register cleared")
+
     def set_speed(self, multiplier: float) -> None:
         with self._lock:
             self.speed_multiplier = max(0.1, min(4.0, multiplier))

@@ -110,6 +110,7 @@ export const simStart = (mode: string) => request("/api/simulation/start", { met
 export const simPause = () => request("/api/simulation/pause", { method: "POST" })
 export const simResume = () => request("/api/simulation/resume", { method: "POST" })
 export const simStop = () => request("/api/simulation/stop", { method: "POST" })
+export const simReset = () => request("/api/simulation/reset", { method: "POST" })
 export const simSpeed = (speed: number) => request("/api/simulation/speed", { method: "POST", body: JSON.stringify({ speed }) })
 export const simState = () => request("/api/simulation/state")
 

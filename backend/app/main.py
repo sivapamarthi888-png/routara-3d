@@ -226,6 +226,13 @@ async def sim_stop():
     return {"status": "stopped"}
 
 
+@app.post("/api/simulation/reset")
+async def sim_reset():
+    """Clear live tasks and return every robot to the staging row."""
+    get_engine().reset()
+    return {"status": "reset"}
+
+
 @app.post("/api/simulation/speed")
 async def sim_speed(
     speed: Optional[float] = None,
