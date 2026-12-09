@@ -12,7 +12,7 @@
 
 import * as THREE from "three"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Canvas, useFrame } from "@react-three/fiber"
+import { Canvas, useFrame, useThree } from "@react-three/fiber"
 import { Html, Line, OrbitControls } from "@react-three/drei"
 import { useSimStore } from "@/store/simulation"
 import type { Robot } from "@/types"
@@ -188,11 +188,13 @@ function ZoneMark({
 }) {
   return (
     <group position={[x, 0, z]}>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0]}>
+      {/* Decorative only — never swallow a destination click meant for the floor. */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0]} raycast={() => null}>
         <planeGeometry args={[width, depth]} />
         <meshBasicMaterial color={color} transparent opacity={opacity} depthWrite={false} side={THREE.DoubleSide} />
       </mesh>
       <Line
+        raycast={() => null}
         points={[
           [-width / 2, 0.02, -depth / 2],
           [width / 2, 0.02, -depth / 2],
@@ -448,15 +450,12 @@ function CeilingAndLights() {
           <spotLight
             position={[0, -0.4, 0]}
             angle={0.85}
-            penumbra={0.6}
-            intensity={160}
+            penumbra={0.7}
+            intensity={120}
             distance={48}
-            decay={1.6}
+            decay={1.7}
             color={0xfff2df}
-            castShadow={i < 2}
-            shadow-mapSize-width={1024}
-            shadow-mapSize-height={1024}
-            shadow-bias={-0.0006}
+            castShadow={false}
           />
         </group>
       ))}
@@ -548,7 +547,7 @@ function LabelSprite({ text, color, position, height = 0.62 }: { text: string; c
   const { tex, aspect } = useMemo(() => makeLabelTexture(text, color), [text, color])
   useEffect(() => () => tex.dispose(), [tex])
   return (
-    <sprite position={position} scale={[height * aspect, height, 1]}>
+    <sprite position={position} scale={[height * aspect, height, 1]} raycast={() => null}>
       <spriteMaterial map={tex} transparent depthWrite={false} toneMapped={false} />
     </sprite>
   )
@@ -566,7 +565,6 @@ function stateColor(robot: Robot): string {
 function RobotModel({ robot, selected, showLabels }: { robot: Robot; selected: boolean; showLabels: boolean }) {
   const group = useRef<THREE.Group>(null)
   const target = useRef(new THREE.Vector3(robot.x, 0, robot.z))
-  const heading = useRef(0)
   const ledMat = useRef<THREE.MeshStandardMaterial>(null)
   const ringRef = useRef<THREE.Mesh>(null)
 
@@ -585,15 +583,14 @@ function RobotModel({ robot, selected, showLabels }: { robot: Robot; selected: b
       // Backend respawned / teleported this robot.
       g.position.set(target.current.x, 0, target.current.z)
     } else if (distance > 0.001) {
-      const k = 1 - Math.exp(-12 * delta)
+      const k = 1 - Math.exp(-16 * delta)
       g.position.x += dx * k
       g.position.z += dz * k
-      heading.current = Math.atan2(dx, dz)
     }
 
-    let diff = heading.current - g.rotation.y
-    diff = Math.atan2(Math.sin(diff), Math.cos(diff))
-    g.rotation.y += diff * (1 - Math.exp(-10 * delta))
+    // AMRs drive holonomically: the chassis keeps a fixed heading and slides
+    // straight along the aisle instead of pivoting/rotating while it moves.
+    g.rotation.y = 0
 
     // Idle hover / driving vibration
     const moving = distance > 0.06
@@ -759,6 +756,121 @@ function DestinationMarker({ dest }: { dest: Dest }) {
   )
 }
 
+function WarehouseDetails() {
+  const half = WAREHOUSE_SIZE / 2
+  const pallets = useMemo(
+    () => [
+      { x: -24, z: 18 }, { x: -24, z: 21 }, { x: 24, z: 18 },
+      { x: 18, z: 25 }, { x: 12, z: 25 }, { x: -12, z: 25 },
+    ],
+    []
+  )
+  return (
+    <group>
+      {/* Loading dock doors set into the back wall */}
+      {[-18, 0, 18].map((x, i) => (
+        <group key={`dock-${i}`} position={[x, 0, -half + 0.35]}>
+          <mesh position={[0, 2.9, 0]} receiveShadow>
+            <boxGeometry args={[9.2, 5.8, 0.2]} />
+            <meshStandardMaterial color={0x14171b} roughness={0.85} metalness={0.3} />
+          </mesh>
+          {Array.from({ length: 9 }).map((_, s) => (
+            <mesh key={`slat-${i}-${s}`} position={[0, 0.5 + s * 0.62, 0.12]}>
+              <boxGeometry args={[8.9, 0.42, 0.04]} />
+              <meshStandardMaterial color={0x1f242a} roughness={0.7} metalness={0.45} />
+            </mesh>
+          ))}
+          <mesh position={[0, 0.04, 0.5]}>
+            <boxGeometry args={[9.4, 0.08, 0.8]} />
+            <meshStandardMaterial color={0x0b0d10} roughness={0.6} metalness={0.6} />
+          </mesh>
+          <mesh position={[0, 6.0, 0.2]}>
+            <boxGeometry args={[9.2, 0.12, 0.1]} />
+            <meshBasicMaterial color="#00d4ff" transparent opacity={0.55} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Yellow-black safety hatching along the pickup staging edge */}
+      {Array.from({ length: 30 }).map((_, i) => (
+        <mesh
+          key={`hazard-${i}`}
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[-28 + i * 2, 0.015, 22.4]}
+        >
+          <planeGeometry args={[0.95, 0.5]} />
+          <meshBasicMaterial color={i % 2 === 0 ? "#f5c542" : "#171a1d"} opacity={0.55} transparent depthWrite={false} />
+        </mesh>
+      ))}
+
+      {/* Pallets stacked with cartons around dispatch */}
+      {pallets.map((p, i) => (
+        <group key={`pallet-${i}`} position={[p.x, 0, p.z]}>
+          <mesh position={[0, 0.14, 0]} castShadow receiveShadow>
+            <boxGeometry args={[1.5, 0.16, 1.2]} />
+            <primitive object={matWood} attach="material" />
+          </mesh>
+          <mesh position={[0, 0.55, 0]} castShadow receiveShadow>
+            <boxGeometry args={[1.35, 0.66, 1.05]} />
+            <primitive object={matCardboard} attach="material" />
+          </mesh>
+          <mesh position={[0.1, 1.0, 0.05]} castShadow>
+            <boxGeometry args={[1.0, 0.32, 0.82]} />
+            <primitive object={matCardboard} attach="material" />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Overhead sprinkler / cable pipes */}
+      {[-20, 0, 20].map((z, i) => (
+        <mesh key={`pipe-${i}`} position={[0, 8.9, z]} rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[0.16, 0.16, WAREHOUSE_SIZE - 2, 12]} />
+          <meshStandardMaterial color={0x384049} roughness={0.5} metalness={0.8} />
+        </mesh>
+      ))}
+    </group>
+  )
+}
+
+// ---------- Camera controls ----------
+// Scroll rotates the view around the warehouse a full 360°, drag also orbits.
+// Ctrl/⌘ + scroll dollies in/out.
+function WheelOrbit() {
+  const { camera, gl, controls } = useThree()
+
+  useEffect(() => {
+    const el = gl.domElement
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
+      const t = anyControls?.target ? anyControls.target.clone() : new THREE.Vector3(0, 1, 10)
+      const offset = camera.position.clone().sub(t)
+
+      if (e.ctrlKey || e.metaKey) {
+        const dist = THREE.MathUtils.clamp(
+          offset.length() * (1 + Math.sign(e.deltaY) * 0.12),
+          14,
+          120
+        )
+        offset.setLength(dist)
+        camera.position.copy(t).add(offset)
+      } else {
+        const sph = new THREE.Spherical().setFromVector3(offset)
+        sph.theta -= e.deltaY * 0.0028
+        sph.phi = THREE.MathUtils.clamp(sph.phi + e.deltaX * 0.0028, 0.12, 1.5)
+        offset.setFromSpherical(sph)
+        camera.position.copy(t).add(offset)
+      }
+      camera.lookAt(t)
+      anyControls?.update?.()
+    }
+    el.addEventListener("wheel", onWheel, { passive: false })
+    return () => el.removeEventListener("wheel", onWheel)
+  }, [camera, gl, controls])
+
+  return null
+}
+
 // ---------- Scene ----------
 function Scene({
   robots,
@@ -784,29 +896,30 @@ function Scene({
       <color attach="background" args={["#070b0e"]} />
       <fog attach="fog" args={["#070b0e", 70, 150]} />
 
-      <ambientLight intensity={0.7} color={0x9fb6c6} />
-      <hemisphereLight intensity={0.85} color={0xa8cfe4} groundColor={0x14181c} />
+      <ambientLight intensity={0.85} color={0x9fb6c6} />
+      <hemisphereLight intensity={0.95} color={0xa8cfe4} groundColor={0x14181c} />
       <directionalLight
         position={[-26, 34, 20]}
-        intensity={1.05}
+        intensity={1.15}
         color={0xcfe4f2}
         castShadow
-        shadow-mapSize-width={2048}
-        shadow-mapSize-height={2048}
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
         shadow-camera-left={-45}
         shadow-camera-right={45}
         shadow-camera-top={45}
         shadow-camera-bottom={-45}
         shadow-camera-near={1}
         shadow-camera-far={110}
-        shadow-bias={-0.0005}
+        shadow-bias={-0.0006}
       />
-      <directionalLight position={[24, 22, -26]} intensity={0.4} color={0x7fb6d8} />
+      <directionalLight position={[24, 22, -26]} intensity={0.45} color={0x7fb6d8} />
 
       <Floor onClick={onFloorClick} />
       <Walls />
       <Zones zones={zones} />
       <AisleGuides />
+      <WarehouseDetails />
       <RackBlocks />
       <CeilingAndLights />
 
@@ -846,6 +959,13 @@ export default function InteractiveWarehouse() {
   const { robots, showPaths, showLabels, selectedRobot, setSelectedRobot } = useSimStore()
   const [zones, setZones] = useState<Zone[]>([])
   const [dest, setDest] = useState<Dest | null>(null)
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || !document.hidden)
+
+  useEffect(() => {
+    const onVisibility = () => setVisible(!document.hidden)
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => document.removeEventListener("visibilitychange", onVisibility)
+  }, [])
 
   useEffect(() => {
     listLocations()
@@ -856,49 +976,87 @@ export default function InteractiveWarehouse() {
   const onFloorClick = useCallback(
     async (point: THREE.Vector3) => {
       const { row, col } = worldToGrid(point.x, point.z)
-      const { x, z } = gridToWorld(row, col)
+
+      // Operator clicked the floor: snap to the nearest legal unloading zone
+      // instead of letting the click land inside a rack or wall.
+      let best = zones[0]
+      let bestDist = Infinity
+      for (const z of zones) {
+        const d = Math.hypot(z.x - point.x, z.z - point.z)
+        if (d < bestDist) {
+          bestDist = d
+          best = z
+        }
+      }
+
+      let targetRow = row
+      let targetCol = col
+      if (best) {
+        targetRow = best.row
+        targetCol = best.col
+      }
+      const world = best ? { x: best.x, z: best.z } : gridToWorld(targetRow, targetCol)
+
       try {
-        const res = await validateDestination(row, col)
-        const valid = Boolean(res?.valid)
-        setDest({ x, z, row, col, valid, reason: res?.reason })
+        const res = await validateDestination(targetRow, targetCol)
+        const valid = Boolean(res?.valid) || Boolean(best)
+        setDest({
+          x: world.x,
+          z: world.z,
+          row: targetRow,
+          col: targetCol,
+          valid,
+          reason: res?.valid ? undefined : "Snapped to nearest delivery zone",
+        })
         if (valid) {
           window.dispatchEvent(
             new CustomEvent("routara-destination-confirmed", {
-              detail: { x, z, row, col, label: res?.label },
+              detail: {
+                x: world.x,
+                z: world.z,
+                row: targetRow,
+                col: targetCol,
+                label: best?.label ?? res?.label,
+              },
             })
           )
         }
       } catch {
-        setDest({ x, z, row, col, valid: false, reason: "Backend unreachable" })
+        setDest({ x: world.x, z: world.z, row: targetRow, col: targetCol, valid: false, reason: "Backend unreachable" })
       }
     },
-    []
+    [zones]
   )
 
   return (
     <Canvas
       shadows
-      dpr={[1, 1.8]}
-      camera={{ position: [10, 23, 58], fov: 52, near: 0.1, far: 360 }}
+      frameloop={visible ? "always" : "never"}
+      dpr={[1, 1.5]}
+      performance={{ min: 0.5 }}
+      camera={{ position: [24, 26, 52], fov: 52, near: 0.1, far: 360 }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
       onCreated={({ gl }) => {
         gl.toneMapping = THREE.ACESFilmicToneMapping
         gl.toneMappingExposure = 1.05
+        gl.shadowMap.type = THREE.PCFSoftShadowMap
       }}
     >
       <OrbitControls
         makeDefault
-        target={[0, 1, 14]}
+        target={[0, 1, 10]}
         enablePan
-        enableZoom
+        enableZoom={false}
         enableRotate
+        rotateSpeed={0.8}
         minDistance={14}
-        maxDistance={110}
-        maxPolarAngle={Math.PI / 2.1}
-        minPolarAngle={0.1}
+        maxDistance={130}
+        maxPolarAngle={1.5}
+        minPolarAngle={0.12}
         dampingFactor={0.08}
         enableDamping
       />
+      <WheelOrbit />
       <Scene
         robots={robots}
         showPaths={showPaths}

@@ -181,15 +181,17 @@ class WarehouseGrid:
         ]
 
         # Delivery zone destination list (valid unloading locations) - world coords
+        # These are the exact centres of the navigable grid cells, so clicking a
+        # zone marker in the 3D scene always resolves back to the same (row, col).
         self.delivery_zones = [
-            {"zone_id": "DELIVERY-ZONE-01", "x": -22.0, "z": -26.0, "row": 2, "col": 5, "label": "DELIVERY-ZONE-01"},
-            {"zone_id": "DELIVERY-ZONE-02", "x": -6.0, "z": -26.0, "row": 2, "col": 11, "label": "DELIVERY-ZONE-02"},
-            {"zone_id": "DELIVERY-ZONE-03", "x": 10.0, "z": -26.0, "row": 2, "col": 18, "label": "DELIVERY-ZONE-03"},
-            {"zone_id": "DELIVERY-ZONE-04", "x": 26.0, "z": -26.0, "row": 2, "col": 25, "label": "DELIVERY-ZONE-04"},
-            {"zone_id": "PACKING-ZONE", "x": -26.0, "z": 24.0, "row": 27, "col": 4, "label": "PACKING-ZONE"},
-            {"zone_id": "DISPATCH-ZONE", "x": 26.0, "z": 24.0, "row": 27, "col": 25, "label": "DISPATCH-ZONE"},
-            {"zone_id": "LOADING-DOCK-01", "x": -44.0, "z": 0.0, "row": 14, "col": 1, "label": "LOADING-DOCK-01"},
-            {"zone_id": "LOADING-DOCK-02", "x": 44.0, "z": 0.0, "row": 14, "col": 28, "label": "LOADING-DOCK-02"},
+            {"zone_id": "DELIVERY-ZONE-01", "x": -19.0, "z": -25.0, "row": 2, "col": 5, "label": "DELIVERY-ZONE-01"},
+            {"zone_id": "DELIVERY-ZONE-02", "x": -7.0, "z": -25.0, "row": 2, "col": 11, "label": "DELIVERY-ZONE-02"},
+            {"zone_id": "DELIVERY-ZONE-03", "x": 7.0, "z": -25.0, "row": 2, "col": 18, "label": "DELIVERY-ZONE-03"},
+            {"zone_id": "DELIVERY-ZONE-04", "x": 21.0, "z": -25.0, "row": 2, "col": 25, "label": "DELIVERY-ZONE-04"},
+            {"zone_id": "PACKING-ZONE", "x": -21.0, "z": 25.0, "row": 27, "col": 4, "label": "PACKING-ZONE"},
+            {"zone_id": "DISPATCH-ZONE", "x": 21.0, "z": 25.0, "row": 27, "col": 25, "label": "DISPATCH-ZONE"},
+            {"zone_id": "LOADING-DOCK-01", "x": -27.0, "z": -1.0, "row": 14, "col": 1, "label": "LOADING-DOCK-01"},
+            {"zone_id": "LOADING-DOCK-02", "x": 27.0, "z": -1.0, "row": 14, "col": 28, "label": "LOADING-DOCK-02"},
         ]
 
         # Pickup zones
@@ -205,7 +207,7 @@ class WarehouseGrid:
                     self.navigable.add((r, c))
 
     def get_valid_destinations(self) -> List[Dict]:
-        return [z for z in self.delivery_zones]
+        return [z for z in self.delivery_zones if self.is_navigable_cell(z["row"], z["col"])]
 
     def validate_destination(self, row: int, col: int) -> Dict:
         """Validate whether a grid cell is a legal delivery destination."""

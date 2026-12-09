@@ -15,6 +15,7 @@ import time
 import json
 import math
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -86,6 +87,10 @@ class SimulationEngine:
         self.total_energy = 0.0
         # Snapshot taken when a run starts, so per-experiment metrics are deltas.
         self._baseline: Dict[str, float] = {"completed": 0.0, "distance": 0.0, "energy": 0.0}
+
+        # Live coordination/comms feed (also broadcast in every state snapshot so
+        # the operator can watch bids, reservations, collisions and handoffs).
+        self.recent_events: deque = deque(maxlen=120)
 
         # Initialize database + seed data
         init_db()
@@ -303,11 +308,50 @@ class SimulationEngine:
         with self._lock:
             self.speed_multiplier = max(0.1, min(4.0, multiplier))
 
+    def _resolve_destination(self, delivery: Dict[str, Any]) -> Dict[str, Any]:
+        """Return a guaranteed-valid delivery destination.
+
+        The operator may click anywhere in the 3D scene; clicks that land on a
+        rack, wall or aisle outside the allowed unloading band are snapped to the
+        nearest legal delivery zone instead of creating an impossible route.
+        """
+        zones = [z for z in (self.grid.delivery_zones or [])
+                 if self.grid.is_navigable_cell(z["row"], z["col"])]
+        if not zones:
+            zones = list(self.grid.delivery_zones or [])
+
+        raw_row = delivery.get("destination_row")
+        raw_col = delivery.get("destination_col")
+        if raw_row is None or raw_col is None:
+            x, z = delivery.get("destination_x"), delivery.get("destination_z")
+            if x is not None and z is not None:
+                raw_row, raw_col = self.grid.world_to_grid(float(x), float(z))
+
+        if raw_row is not None and raw_col is not None:
+            row, col = int(raw_row), int(raw_col)
+            check = self.grid.validate_destination(row, col)
+            if check.get("valid"):
+                x, z = self.grid.grid_to_world(row, col)
+                return {
+                    "x": x, "z": z, "row": row, "col": col,
+                    "label": delivery.get("destination_label") or f"Grid({row},{col})",
+                }
+            if zones:
+                best = min(zones, key=lambda zn: abs(zn["row"] - row) + abs(zn["col"] - col))
+                return {"x": best["x"], "z": best["z"], "row": best["row"],
+                        "col": best["col"], "label": best["label"]}
+
+        if zones:
+            best = zones[0]
+            return {"x": best["x"], "z": best["z"], "row": best["row"],
+                    "col": best["col"], "label": best["label"]}
+        return {"x": 0.0, "z": 0.0, "row": 2, "col": 5, "label": "DELIVERY-ZONE-01"}
+
     def add_delivery(self, delivery: Dict[str, Any]) -> str:
         """Create a new delivery task (manual destination selection by operator)."""
         task_id = f"TASK-{uuid.uuid4().hex[:8].upper()}"
+        dest = self._resolve_destination(delivery)
         with self._lock:
-            _dr = delivery.get("destination_row"); _dc = delivery.get("destination_col")
             task = {
                 "task_id": task_id,
                 "cargo_name": delivery.get("cargo_name", "Package"),
@@ -318,19 +362,23 @@ class SimulationEngine:
                 "deadline": delivery.get("deadline"),
                 "special_instructions": delivery.get("special_instructions"),
                 "status": "PENDING",
-                "destination_x": delivery.get("destination_x"),
-                "destination_z": delivery.get("destination_z"),
-                "destination_row": _dr,
-                "destination_col": _dc,
-                "delivery_row": _dr,
-                "delivery_col": _dc,
-                "destination_label": delivery.get("destination_label", "DELIVERY-ZONE-01"),
+                "destination_x": dest["x"],
+                "destination_z": dest["z"],
+                "destination_row": dest["row"],
+                "destination_col": dest["col"],
+                "delivery_row": dest["row"],
+                "delivery_col": dest["col"],
+                "destination_label": dest["label"],
                 "destination_method": delivery.get("destination_method", "manual"),
                 "pickup_row": None,
                 "pickup_col": None,
+                "pickup_x": None,
+                "pickup_z": None,
                 "pickup_rack_id": None,
                 "pickup_level": None,
+                "item_id": None,
                 "assigned_robot_id": None,
+                "last_robot_id": None,
                 "created_at": now_iso(),
                 "started_at": None,
                 "completed_at": None,
@@ -346,11 +394,49 @@ class SimulationEngine:
 
     def cancel_task(self, task_id: str) -> bool:
         with self._lock:
-            if task_id in self.tasks and self.tasks[task_id]["status"] in ("PENDING", "WAITING_FOR_INVENTORY"):
-                self.tasks[task_id]["status"] = "CANCELLED"
-                self._log_event("TASK_CANCELLED", task_id=task_id, description=f"Task {task_id} cancelled")
-                return True
-        return False
+            task = self.tasks.get(task_id)
+            if task is None:
+                return False
+            if task["status"] in ("COMPLETED", "CANCELLED"):
+                return False
+
+            robot_id = task.get("assigned_robot_id")
+            if robot_id and robot_id in self.agents:
+                agent = self.agents[robot_id]
+                if agent.current_task_id == task_id:
+                    agent.current_task_id = None
+                    agent.cargo_id = None
+                    agent.cargo_quantity = 0
+                    agent.pickup_row = agent.pickup_col = None
+                    agent.delivery_row = agent.delivery_col = None
+                    agent.delivery_label = None
+                    agent.clear_route()
+                    agent.set_state("IDLE")
+                self.reservation_table.release_all_for_robot(robot_id)
+
+            task["status"] = "CANCELLED"
+            task["assigned_robot_id"] = None
+            task["waiting_for_inventory"] = False
+            self.interrupted_task_ids.discard(task_id)
+            self._log_event("TASK_CANCELLED", task_id=task_id,
+                            robot_id=robot_id,
+                            description=f"Task {task_id} cancelled by operator")
+
+        # Keep the persisted row consistent so the DB never reports a cancelled
+        # order as still pending.
+        db = SessionLocal()
+        try:
+            row = db.query(Task).filter(Task.task_id == task_id).first()
+            if row:
+                row.status = "CANCELLED"
+                row.assigned_robot_id = None
+                db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+        return True
+
 
     # ---------------- inventory lookup ----------------
     def _lookup_inventory(self, task: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -437,13 +523,30 @@ class SimulationEngine:
 
     def _run_bidding_round(self, task: Dict[str, Any]) -> None:
         agents = list(self.agents.values())
-        winner, winning_bid, all_bids = allocate_task(task, agents, self.grid)
 
-        # Log bids
-        for b in all_bids:
-            self._log_event("BID_SUBMITTED", robot_id=b["robot_id"], task_id=task["task_id"],
-                            description=f"{b['robot_id']} bid score={b['bid_score']} dist={b['total_distance']} batt={b['battery_level']}% feasible={b['feasible']}",
-                            data=json.dumps(b))
+        # Centralized mode: the primary controller ranks all robots and
+        # dispatches the single best one. Decentralized mode: each agent bids
+        # independently. Either way exactly one robot wins a single order.
+        previous_robot = task.get("last_robot_id")
+        if previous_robot and len(agents) > 1:
+            # After a failure or collision handoff, prefer a *different* robot so
+            # the operator can see the work actually being received elsewhere.
+            others = [a for a in agents if a.robot_id != previous_robot]
+            winner, winning_bid, all_bids = allocate_task(task, others, self.grid)
+            if winner is None:
+                winner, winning_bid, all_bids = allocate_task(task, agents, self.grid)
+        else:
+            winner, winning_bid, all_bids = allocate_task(task, agents, self.grid)
+
+        if self.mode == "CENTRALIZED" and winner is not None:
+            self._log_event("CENTRAL_DISPATCH", task_id=task["task_id"],
+                            description=f"Primary controller dispatched {task['task_id']} to {winner.robot_id}")
+        else:
+            # Log bids (decentralized decision trace)
+            for b in all_bids:
+                self._log_event("BID_SUBMITTED", robot_id=b["robot_id"], task_id=task["task_id"],
+                                description=f"{b['robot_id']} bid score={b['bid_score']} dist={b['total_distance']} batt={b['battery_level']}% feasible={b['feasible']}",
+                                data=json.dumps(b))
 
         if winner is None:
             task["status"] = "WAITING_FOR_INVENTORY"  # no feasible robot
@@ -456,6 +559,8 @@ class SimulationEngine:
         task["status"] = "ASSIGNED"
         task["assigned_robot_id"] = winner.robot_id
         task["started_at"] = now_iso()
+        task["pickup_rack_id"] = task.get("pickup_rack_id") or task.get("rack_id")
+        task["pickup_level"] = task.get("pickup_level") or task.get("level")
 
         # Build full route: current -> pickup -> delivery
         path_to_pickup = winning_bid["path_to_pickup"]
@@ -481,6 +586,9 @@ class SimulationEngine:
 
         self._log_event("TASK_ASSIGNED", robot_id=winner.robot_id, task_id=task["task_id"],
                         description=f"Task {task['task_id']} assigned to {winner.robot_id} (bid score {winning_bid['bid_score']})")
+        if previous_robot and previous_robot != winner.robot_id:
+            self._log_event("TASK_REDISTRIBUTED", robot_id=winner.robot_id, task_id=task["task_id"],
+                            description=f"Work for {task['task_id']} handed from {previous_robot} to {winner.robot_id}")
 
     def _update_robots(self) -> None:
         for agent in list(self.agents.values()):
@@ -684,6 +792,48 @@ class SimulationEngine:
             return
         holder = self.reservation_table.is_reserved(wp.row, wp.col, wp.time_step)
         if holder is not None and holder != agent.robot_id:
+            # Two agents wanted the same cell at the same time. Count it as a
+            # prevented collision and show the negotiation on the comms feed.
+            now_ts = time.time()
+            if now_ts - getattr(agent, "_last_conflict_log", 0.0) > 2.0:
+                agent._last_conflict_log = now_ts
+                self.collision_events += 1
+                self._log_event("COLLISION_AVOIDED", robot_id=agent.robot_id,
+                                description=f"{agent.robot_id} yielded cell {wp.row},{wp.col} to {holder}; replanning")
+
+            # Repeated conflicts on the same cell: hand the job to a peer rather
+            # than deadlocking. This is real work transfer, not a cosmetic log.
+            if now_ts - getattr(agent, "_conflict_window", 0.0) > 5.0:
+                agent._conflict_count = 0
+                agent._conflict_window = now_ts
+            agent._conflict_count = getattr(agent, "_conflict_count", 0) + 1
+            task_id = agent.current_task_id
+            if (agent._conflict_count >= 2 and task_id and task_id in self.tasks
+                    and now_ts - getattr(agent, "_last_handoff", 0.0) > 8.0):
+                task = self.tasks[task_id]
+                if task["status"] not in ("COMPLETED", "CANCELLED"):
+                    agent._last_handoff = now_ts
+                    task["last_robot_id"] = agent.robot_id
+                    task["assigned_robot_id"] = None
+                    task["status"] = "PENDING"
+                    task["started_at"] = None
+                    agent.current_task_id = None
+                    agent.cargo_id = None
+                    agent.cargo_quantity = 0
+                    agent.pickup_row = agent.pickup_col = None
+                    agent.delivery_row = agent.delivery_col = None
+                    agent.delivery_label = None
+                    agent.clear_route()
+                    agent.set_state("IDLE")
+                    self.reservation_table.release_all_for_robot(agent.robot_id)
+                    self._log_event(
+                        "TASK_HANDOFF", robot_id=agent.robot_id, task_id=task_id,
+                        severity="warning",
+                        description=(f"{agent.robot_id} could not pass {holder} at cell "
+                                     f"{wp.row},{wp.col}; released {task_id} for a peer to accept"),
+                    )
+                    return
+
             # blocked: try alternative
             agent.set_state("REROUTING")
             agent.clear_route()
@@ -718,10 +868,13 @@ class SimulationEngine:
             # if robot holds a task, requeue it
             if agent.current_task_id and agent.current_task_id in self.tasks:
                 task = self.tasks[agent.current_task_id]
+                task["last_robot_id"] = robot_id
                 task["status"] = "PENDING"
                 task["assigned_robot_id"] = None
                 task["started_at"] = None
                 self.interrupted_task_ids.add(task["task_id"])
+                self._log_event("TASK_REDISTRIBUTED", robot_id=robot_id, task_id=task["task_id"],
+                                description=f"{robot_id} failed mid-task; {task['task_id']} released for re-bidding")
             self._log_event("ROBOT_FAILURE_INJECTED", robot_id=robot_id,
                             description=f"Failure injected into {robot_id}")
             return True
@@ -843,6 +996,7 @@ class SimulationEngine:
                 "zones": self.zones,
                 "reservations": self.reservation_table.snapshot(),
                 "metrics": self.get_metrics(),
+                "recent_events": list(self.recent_events),
                 "controller": {
                     "primary_healthy": self.primary_controller_healthy,
                     "backup_healthy": self.backup_controller_healthy,
@@ -911,6 +1065,19 @@ class SimulationEngine:
     def _log_event(self, event_type: str, robot_id: Optional[str] = None,
                    task_id: Optional[str] = None, severity: str = "info",
                    description: str = "", data: Optional[str] = None) -> None:
+        entry = {
+            "event_type": event_type,
+            "robot_id": robot_id,
+            "task_id": task_id,
+            "severity": severity,
+            "description": description,
+            "data": data,
+            "timestamp": now_iso(),
+        }
+        try:
+            self.recent_events.append(entry)
+        except Exception:
+            pass
         db = SessionLocal()
         try:
             ev = EventLog(event_type=event_type, robot_id=robot_id, task_id=task_id,

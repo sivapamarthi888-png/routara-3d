@@ -34,9 +34,23 @@ export default function TasksPage() {
     load()
   }, [load])
 
+  // WebSocket state is authoritative — reflect live status/robot changes.
   useEffect(() => {
     if (tasks.length) setList(tasks)
   }, [tasks])
+
+  const cancel = async (id: string) => {
+    try {
+      await cancelTask(id)
+      const d = await listTasks()
+      setList(d)
+      setTasks(d)
+    } catch (e: any) {
+      alert("Could not cancel: " + e.message)
+    }
+  }
+
+  const cancellable = (status: string) => !["COMPLETED", "CANCELLED"].includes(status)
 
   return (
     <div className="h-full w-full overflow-y-auto p-6">
@@ -75,7 +89,7 @@ export default function TasksPage() {
                   <td className="py-3 text-xs text-gray-300 font-mono">{t.assigned_robot_id || "—"}</td>
                   <td className="py-3"><Badge className={STATUS_COLOR[t.status] || "bg-gray-500/20 text-gray-400 border border-gray-500/30"}>{t.status}</Badge></td>
                   <td className="py-3 text-right">
-                    {t.status === "PENDING" && <Btn onClick={() => cancelTask(t.task_id).then(() => listTasks().then(setList))} size="small" variant="danger">Cancel</Btn>}
+                    {cancellable(t.status) && <Btn onClick={() => cancel(t.task_id)} size="small" variant="danger">Cancel</Btn>}
                   </td>
                 </tr>
               ))}

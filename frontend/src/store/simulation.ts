@@ -23,6 +23,7 @@ interface SimulationStore {
   showLabels: boolean
   showHeatmap: boolean
   simSpeed: number
+  theme: "dark" | "light"
   // actions
   setConnected: (v: boolean) => void
   setState: (s: SimState) => void
@@ -37,6 +38,7 @@ interface SimulationStore {
   toggleLabels: () => void
   toggleHeatmap: () => void
   setSpeed: (v: number) => void
+  setTheme: (t: "dark" | "light") => void
   addLog: (l: LogEntry) => void
   setLogs: (logs: LogEntry[]) => void
 }
@@ -61,6 +63,7 @@ export const useSimStore = create<SimulationStore>()(
       showLabels: true,
       showHeatmap: false,
       simSpeed: 1,
+      theme: "dark",
       setConnected: (v) => set({ connected: v }),
       setState: (s) =>
         set((state) => {
@@ -84,6 +87,7 @@ export const useSimStore = create<SimulationStore>()(
       toggleLabels: () => set((s) => ({ showLabels: !s.showLabels })),
       toggleHeatmap: () => set((s) => ({ showHeatmap: !s.showHeatmap })),
       setSpeed: (v) => set({ simSpeed: v }),
+      setTheme: (t) => set({ theme: t }),
       addLog: (l) => set((s) => ({ logs: [l, ...s.logs].slice(0, 500) })),
       setLogs: (logs) => set({ logs }),
     }),

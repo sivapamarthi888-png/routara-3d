@@ -84,3 +84,84 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
+
+/* ------------------------------------------------------------------ */
+/* Light theme (applied by toggling .theme-light on <html>)            */
+/* The 3D warehouse keeps its dark industrial look; the UI chrome      */
+/* switches to a clean light palette.                                  */
+/* ------------------------------------------------------------------ */
+.theme-light body {
+  background: #eef2f6;
+  color: #0f172a;
+}
+.theme-light .bg-graphite,
+.theme-light .bg-graphite\/60,
+.theme-light .bg-graphite\/80,
+.theme-light .bg-graphite\/90,
+.theme-light .bg-graphite-light {
+  background-color: #f8fafc !important;
+}
+.theme-light aside,
+.theme-light header {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+}
+.theme-light .bg-black\/20,
+.theme-light .bg-black\/30,
+.theme-light .bg-black\/40 {
+  background-color: rgba(255, 255, 255, 0.72) !important;
+}
+.theme-light .bg-black\/60 {
+  background-color: rgba(15, 23, 42, 0.45) !important;
+}
+.theme-light .bg-steel\/30 {
+  background-color: rgba(148, 163, 184, 0.2) !important;
+}
+.theme-light .hover\:bg-steel\/30:hover,
+.theme-light .hover\:bg-steel\/40:hover,
+.theme-light .hover\:bg-steel\/50:hover {
+  background-color: rgba(148, 163, 184, 0.28) !important;
+}
+.theme-light .text-white,
+.theme-light .hover\:text-white:hover {
+  color: #0f172a !important;
+}
+.theme-light .text-gray-100 { color: #1e293b !important; }
+.theme-light .text-gray-200,
+.theme-light .text-gray-300 { color: #334155 !important; }
+.theme-light .text-gray-400 { color: #64748b !important; }
+.theme-light .text-gray-500 { color: #94a3b8 !important; }
+.theme-light .text-cyan-400 { color: #0891b2 !important; }
+.theme-light .text-emerald-400 { color: #047857 !important; }
+.theme-light .text-amber-400 { color: #b45309 !important; }
+.theme-light .text-rose-400 { color: #be123c !important; }
+.theme-light .border-steel\/30,
+.theme-light .border-steel\/40,
+.theme-light .border-steel\/50 {
+  border-color: #cbd5e1 !important;
+}
+.theme-light .panel {
+  background-color: #ffffff;
+  border-color: #cbd5e1;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+.theme-light .input-field {
+  background-color: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+.theme-light .input-field option {
+  color: #0f172a;
+  background: #ffffff;
+}
+.theme-light .btn-ghost {
+  background-color: #e2e8f0;
+  color: #334155;
+  border-color: #cbd5e1;
+}
+.theme-light .btn-ghost:hover {
+  background-color: #cbd5e1;
+  color: #0f172a;
+}
+.theme-light ::-webkit-scrollbar-track { background: #e2e8f0; }
+.theme-light ::-webkit-scrollbar-thumb { background: #94a3b8; }

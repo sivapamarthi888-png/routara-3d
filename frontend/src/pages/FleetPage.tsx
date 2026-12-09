@@ -1,17 +1,22 @@
 import { useEffect, useState } from "react"
 import { useSimStore } from "@/store/simulation"
 import { useNavigate } from "react-router-dom"
-import { listRobots, getDashboardStats } from "@/services/api"
+import { listRobots, getDashboardStats, simState } from "@/services/api"
 import { Panel, SectionTitle, Divider, StatCard, Btn, Badge, StatRow } from "@/components/ui"
 import { Bot, Activity, Battery, MapPin, Clock, AlertCircle, Wifi, Package, RefreshCw } from "lucide-react"
 
 export default function FleetPage() {
-  const { robots, selectedRobot, setSelectedRobot } = useSimStore()
+  const { robots, selectedRobot, setSelectedRobot, setState } = useSimStore()
   const navigate = useNavigate()
   const [stats, setStats] = useState<any>(null)
 
-  useEffect(() => {
+  const refresh = () => {
     getDashboardStats().then(setStats).catch(() => {})
+    simState().then(setState).catch(() => {})
+  }
+
+  useEffect(() => {
+    refresh()
   }, [])
 
   const robotCardColor = (state: string) => {
@@ -37,7 +42,7 @@ export default function FleetPage() {
           <p className="text-sm text-gray-400">Autonomous Mobile Robot fleet — real-time monitoring</p>
         </div>
         <div className="flex gap-2">
-          <Btn onClick={() => listRobots().then(() => {})} variant="ghost" icon={<RefreshCw size={16} />}>
+          <Btn onClick={refresh} variant="ghost" icon={<RefreshCw size={16} />}>
             Refresh
           </Btn>
         </div>
@@ -105,17 +110,97 @@ export default function FleetPage() {
 }
 
 function RobotMonitor({ robotId, onClose }: { robotId: string; onClose: () => void }) {
-  const robot = (window as any).__ROBOT_CACHE__ || null
+  const robot = useSimStore((s) => s.robots.find((r) => r.robot_id === robotId))
+  if (!robot) {
+    return (
+      <Panel className="p-5">
+        <div className="flex items-center justify-between">
+          <span className="font-bold text-white">Robot Detail — {robotId}</span>
+          <Btn onClick={onClose} size="small" variant="ghost">Close</Btn>
+        </div>
+        <div className="text-sm text-gray-400 mt-2">No telemetry for this robot yet.</div>
+      </Panel>
+    )
+  }
+
+  const route = robot.route || []
+  const progress = route.length > 1 ? Math.min(100, (robot.route_index / (route.length - 1)) * 100) : 0
   return (
     <Panel className="p-5">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <Activity size={20} className="text-cyan-400" />
-          <span className="font-bold text-white">Robot Detail — {robotId}</span>
+          <div>
+            <div className="font-bold text-white">Robot Detail — {robot.robot_id}</div>
+            <div className="text-xs text-gray-500">{robot.name}</div>
+          </div>
         </div>
         <Btn onClick={onClose} size="small" variant="ghost">Close</Btn>
       </div>
-      <div className="text-sm text-gray-400">Live monitoring panel. Click a robot row above to load detailed telemetry.</div>
+
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+        <InfoTile label="State" value={robot.state} />
+        <InfoTile label="Battery" value={`${robot.battery.toFixed(1)}%`} />
+        <InfoTile label="Grid cell" value={`R${robot.row} C${robot.col}`} />
+        <InfoTile label="Distance" value={`${robot.distance_travelled.toFixed(1)} m`} />
+        <InfoTile label="Current task" value={robot.current_task_id || "—"} />
+        <InfoTile label="Cargo" value={robot.cargo_id || "—"} />
+        <InfoTile label="Destination" value={robot.delivery_label || "—"} />
+        <InfoTile label="Comms" value={robot.communication_status} />
+        <InfoTile label="Health" value={robot.health} />
+        <InfoTile label="Completed" value={String(robot.tasks_completed)} />
+        <InfoTile label="Failures" value={String(robot.failures)} />
+        <InfoTile label="Energy" value={`${robot.total_energy_consumed.toFixed(2)} kWh`} />
+      </div>
+
+      <div className="mb-4">
+        <div className="flex justify-between text-[10px] text-gray-500 uppercase tracking-wider mb-1">
+          <span>Route progress</span>
+          <span>{route.length ? `${Math.min(robot.route_index + 1, route.length)} / ${route.length}` : "idle"}</span>
+        </div>
+        <div className="h-2 rounded bg-steel/30 overflow-hidden">
+          <div className="h-full bg-cyan-500 transition-all" style={{ width: `${progress}%` }} />
+        </div>
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-4">
+        <div>
+          <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Battery</div>
+          <div className="h-3 rounded bg-steel/30 overflow-hidden">
+            <div
+              className={`h-full ${robot.battery < 25 ? "bg-rose-500" : robot.battery < 55 ? "bg-amber-500" : "bg-emerald-500"}`}
+              style={{ width: `${robot.battery}%` }}
+            />
+          </div>
+          <div className="mt-3 text-[10px] text-gray-500 uppercase tracking-wider mb-1">Recent activity</div>
+          <div className="max-h-40 overflow-y-auto rounded border border-steel/30 bg-black/30 p-2 font-mono text-[10px] text-gray-400 space-y-1">
+            {(robot.activity_timeline || []).slice(-12).reverse().map((line, i) => (
+              <div key={i}>{line}</div>
+            ))}
+            {(!robot.activity_timeline || robot.activity_timeline.length === 0) && <div>No activity yet.</div>}
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1">Next waypoints</div>
+          <div className="max-h-[196px] overflow-y-auto rounded border border-steel/30 bg-black/30 p-2 font-mono text-[10px] text-gray-400 space-y-1">
+            {route.slice(robot.route_index, robot.route_index + 14).map((wp, i) => (
+              <div key={i} className={i === 0 ? "text-cyan-400" : ""}>
+                t{wp.t} → R{wp.row} C{wp.col} ({wp.x.toFixed(1)}, {wp.z.toFixed(1)})
+              </div>
+            ))}
+            {route.length === 0 && <div>No active route.</div>}
+          </div>
+        </div>
+      </div>
     </Panel>
+  )
+}
+
+function InfoTile({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-steel/30 bg-black/30 p-2">
+      <div className="text-[10px] text-gray-500 uppercase tracking-wider">{label}</div>
+      <div className="text-sm font-semibold text-gray-200 font-mono truncate" title={value}>{value}</div>
+    </div>
   )
 }

@@ -123,6 +123,7 @@ export interface SimState {
   reservations: any
   metrics: any
   controller: any
+  recent_events?: LogEntry[]
   timestamp: string
 }
 

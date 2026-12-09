@@ -47,9 +47,17 @@ export default function DeliveryPage() {
 
   const handleCancel = async (id: string) => {
     if (!confirm("Cancel this delivery?")) return
-    await cancelTask(id)
-    load()
+    try {
+      await cancelTask(id)
+      const d = await listTasks()
+      setList(d)
+      setTasks(d)
+    } catch (e: any) {
+      alert("Could not cancel: " + e.message)
+    }
   }
+
+  const cancellable = (status: string) => !["COMPLETED", "CANCELLED"].includes(status)
 
   return (
     <div className="h-full w-full overflow-y-auto p-6">
@@ -93,7 +101,7 @@ export default function DeliveryPage() {
                     <Badge className={STATUS_COLOR[t.status] || "bg-gray-500/20 text-gray-400 border border-gray-500/30"}>{t.status}</Badge>
                   </td>
                   <td className="py-3 text-right">
-                    {t.status === "PENDING" && (
+                    {cancellable(t.status) && (
                       <Btn onClick={() => handleCancel(t.task_id)} size="small" variant="danger">Cancel</Btn>
                     )}
                   </td>

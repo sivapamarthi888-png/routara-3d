@@ -338,6 +338,94 @@ def test_robot_failure_interrupts_assigned_task():
     assert m["recovery_time_ms"] >= 0.0
 
 
+def _fleet_engine(mode: str) -> SimulationEngine:
+    eng = SimulationEngine(mode=mode)
+    for i in range(5):
+        a = RobotAgent(f"AMR-{i+1:02d}", f"R{i+1}", "#00d4ff", eng.grid, eng.reservation_table)
+        a.set_position(28, 4 + i * 5)
+        a.battery = 100.0
+        eng.register_agent(a)
+    return eng
+
+
+def _place_single_order(eng: SimulationEngine) -> str:
+    return eng.add_delivery({
+        "cargo_name": "Automated Test Cargo",
+        "cargo_type": "package",
+        "quantity": 1,
+        "weight": 1.0,
+        "priority": 1,
+        "destination_label": "DELIVERY-ZONE-02",
+        "destination_method": "predefined",
+        "destination_row": 2,
+        "destination_col": 11,
+    })
+
+
+@pytest.mark.parametrize("mode", ["CENTRALIZED", "DECENTRALIZED"])
+def test_single_order_moves_exactly_one_robot(mode):
+    """One delivery must produce one winner and one active route — never a fleet stampede."""
+    eng = _fleet_engine(mode)
+    task_id = _place_single_order(eng)
+
+    # Drive the assignment pipeline synchronously (no worker thread needed).
+    for _ in range(3):
+        eng._process_pending_tasks()
+
+    task = eng.tasks[task_id]
+    assert task["assigned_robot_id"] is not None, "Order was not assigned to a robot"
+    busy = [a for a in eng.agents.values() if a.current_task_id == task_id]
+    assert len(busy) == 1, f"{mode}: {len(busy)} robots claimed one order"
+
+    winner = busy[0]
+    assert winner.robot_id == task["assigned_robot_id"]
+    assert winner.has_route()
+    for agent in eng.agents.values():
+        if agent.robot_id != winner.robot_id:
+            assert agent.current_task_id is None
+            assert not agent.has_route(), f"{mode}: idle {agent.robot_id} was given a route"
+
+
+@pytest.mark.parametrize("mode", ["CENTRALIZED", "DECENTRALIZED"])
+def test_destination_is_snapped_to_valid_zone(mode):
+    """Clicks on a rack/wall are coerced to a navigable delivery cell."""
+    eng = _fleet_engine(mode)
+    # Row 6 / col 4 is inside a storage rack block.
+    task_id = eng.add_delivery({
+        "cargo_name": "Snap Test",
+        "cargo_type": "package",
+        "quantity": 1,
+        "weight": 1.0,
+        "priority": 1,
+        "destination_row": 6,
+        "destination_col": 4,
+    })
+    task = eng.tasks[task_id]
+    assert eng.grid.is_navigable_cell(task["destination_row"], task["destination_col"])
+    assert eng.grid.validate_destination(task["destination_row"], task["destination_col"])["valid"] is True
+
+
+def test_cancel_any_active_task_clears_robot_and_route():
+    eng = _fleet_engine("CENTRALIZED")
+    task_id = _place_single_order(eng)
+    for _ in range(3):
+        eng._process_pending_tasks()
+    robot_id = eng.tasks[task_id]["assigned_robot_id"]
+    assert robot_id is not None
+    assert eng.agents[robot_id].has_route()
+
+    assert eng.cancel_task(task_id) is True
+    assert eng.tasks[task_id]["status"] == "CANCELLED"
+    assert eng.tasks[task_id]["assigned_robot_id"] is None
+    agent = eng.agents[robot_id]
+    assert agent.current_task_id is None
+    assert not agent.has_route()
+    assert agent.state == "IDLE"
+
+    # Cancelling twice (or cancelling a completed task) is rejected cleanly.
+    assert eng.cancel_task(task_id) is False
+
+
 if __name__ == "__main__":
     test_grid_dimensions()
     test_world_grid_conversion()

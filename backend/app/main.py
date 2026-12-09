@@ -125,9 +125,19 @@ async def get_robot(robot_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 # Tasks
 # ---------------------------------------------------------------------------
-@app.get("/api/tasks", response_model=List[TaskOut])
-async def list_tasks(db: Session = Depends(get_db)):
-    return db.query(Task).all()
+@app.get("/api/tasks")
+async def list_tasks():
+    """Authoritative task register.
+
+    Previously this read the SQLite rows, which were only written on creation and
+    therefore reported every order as PENDING forever (even after completion or
+    cancellation). The in-memory engine is the source of truth for status/robot,
+    so the UI now reflects live state.
+    """
+    eng = get_engine()
+    tasks = list(eng.tasks.values())
+    tasks.sort(key=lambda t: t.get("created_at") or "", reverse=True)
+    return tasks
 
 
 @app.post("/api/tasks", response_model=TaskOut)

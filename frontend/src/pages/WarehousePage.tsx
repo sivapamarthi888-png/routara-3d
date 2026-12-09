@@ -33,8 +33,9 @@ export default function WarehousePage() {
     robots, simSpeed, setSpeed, connected,
     setSelectedRobot, selectedRobot, showPaths, togglePaths,
     showLabels, toggleLabels, showHeatmap, toggleHeatmap,
+    sim,
   } = useSimStore()
-  const [dest, setDest] = useState<{ x: number; z: number; row: number; col: number; valid: boolean } | null>(null)
+  const [dest, setDest] = useState<{ x: number; z: number; row: number; col: number; valid: boolean; reason?: string } | null>(null)
   const [locations, setLocations] = useState<any[]>([])
   const [deliveryOpen, setDeliveryOpen] = useState(false)
   const [deliveryForm, setDeliveryForm] = useState<DeliveryFormState>({
@@ -110,6 +111,17 @@ export default function WarehousePage() {
     }
   }
 
+  const selected = robots.find((r) => r.robot_id === selectedRobot)
+  const comms = (sim?.recent_events || []).slice(-45).reverse()
+  const collisionCount = Number(sim?.metrics?.collision_events || 0)
+  const commsColor = (type: string) => {
+    if (type.includes("COLLISION") || type.includes("FAIL")) return "text-rose-400"
+    if (type.includes("REDISTRIBUT") || type.includes("CANCEL")) return "text-amber-400"
+    if (type.includes("ASSIGNED") || type.includes("APPROV") || type.includes("COMPLETED")) return "text-emerald-400"
+    if (type.includes("BID") || type.includes("DISPATCH")) return "text-cyan-400"
+    return "text-gray-400"
+  }
+
   const robotCardColor = (state: string) => {
     switch (state) {
       case "IDLE": return "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
@@ -179,6 +191,7 @@ export default function WarehousePage() {
               <div className="text-xs text-gray-400 font-mono">
                 X {dest.x.toFixed(1)} · Z {dest.z.toFixed(1)} · Row {dest.row} · Col {dest.col}
               </div>
+              {!dest.valid && dest.reason && <div className="text-[10px] text-rose-400 mt-1">{dest.reason}</div>}
             </Panel>
           )}
 
@@ -207,6 +220,47 @@ export default function WarehousePage() {
             ))}
           </div>
 
+          {selected && (
+            <>
+              <Divider label={`Selected · ${selected.robot_id}`} />
+              <Panel className="p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">{selected.robot_id}</span>
+                  <span className="text-[10px] font-mono text-cyan-400">{selected.state}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="text-gray-500">Battery <span className="text-gray-300 font-mono">{selected.battery.toFixed(1)}%</span></div>
+                  <div className="text-gray-500">GRID <span className="text-gray-300 font-mono">R{selected.row} C{selected.col}</span></div>
+                  <div className="text-gray-500">Task <span className="text-gray-300 font-mono">{selected.current_task_id || "—"}</span></div>
+                  <div className="text-gray-500">Dist <span className="text-gray-300 font-mono">{selected.distance_travelled.toFixed(1)}m</span></div>
+                  <div className="text-gray-500">Comms <span className={selected.communication_status === "online" ? "text-emerald-400" : "text-rose-400"}>{selected.communication_status}</span></div>
+                  <div className="text-gray-500">Health <span className={selected.health === "healthy" ? "text-emerald-400" : "text-rose-400"}>{selected.health}</span></div>
+                </div>
+                {selected.delivery_label && (
+                  <div className="text-[11px] text-gray-400">Delivering to <span className="text-cyan-400 font-mono">{selected.delivery_label}</span></div>
+                )}
+              </Panel>
+            </>
+          )}
+
+          <Divider label="Robot Communication" />
+          <div className="flex items-center justify-between text-[10px] text-gray-500">
+            <span>Peer-to-peer feed</span>
+            <span className={collisionCount > 0 ? "text-amber-400" : "text-emerald-400"}>
+              {collisionCount} conflict{collisionCount === 1 ? "" : "s"} avoided
+            </span>
+          </div>
+          <div className="max-h-56 overflow-y-auto rounded-lg border border-steel/30 bg-black/30 p-2 space-y-1 font-mono text-[10px]">
+            {comms.map((e, i) => (
+              <div key={`${e.timestamp}-${i}`} className="leading-snug">
+                <span className="text-gray-600">[{new Date(e.timestamp).toLocaleTimeString()}]</span>{" "}
+                <span className={commsColor(e.event_type)}>{e.event_type}</span>{" "}
+                <span className="text-gray-400">{e.description}</span>
+              </div>
+            ))}
+            {comms.length === 0 && <div className="text-gray-500">Waiting for robot traffic…</div>}
+          </div>
+
           <Divider label="Simulation" />
           <div className="grid gap-2">
             <Btn onClick={() => togglePaths()} variant="ghost" size="small">
@@ -228,6 +282,13 @@ export default function WarehousePage() {
               </Btn>
             ))}
           </div>
+        </div>
+      </div>
+
+      {/* Camera help */}
+      <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+        <div className="rounded-full border border-steel/40 bg-graphite/85 backdrop-blur px-3 py-1 text-[10px] text-gray-400">
+          Drag to orbit · Scroll to rotate 360° · Ctrl + scroll to zoom · Right-drag to pan
         </div>
       </div>
 
@@ -355,7 +416,7 @@ export default function WarehousePage() {
 
                 <div className="pt-2 flex justify-end gap-2">
                   <Btn onClick={() => setDeliveryOpen(false)} variant="ghost">Cancel</Btn>
-                  <Btn onClick={handleCreate} variant="primary" disabled={creating || !deliveryForm.destination_x}>
+                  <Btn onClick={handleCreate} variant="primary" disabled={creating || !deliveryForm.destination_x || (deliveryForm.destination_method === "manual" && !dest)}>
                     {creating ? "Creating..." : "Confirm Delivery"}
                   </Btn>
                 </div>
