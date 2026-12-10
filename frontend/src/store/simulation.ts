@@ -91,6 +91,21 @@ export const useSimStore = create<SimulationStore>()(
       addLog: (l) => set((s) => ({ logs: [l, ...s.logs].slice(0, 500) })),
       setLogs: (logs) => set({ logs }),
     }),
-    { name: "routara-ui" }
+    {
+      name: "routara-ui",
+      // Only UI preferences survive a reload. Simulation state must always come
+      // from the live backend, never from stale localStorage.
+      partialize: (s) => ({
+        sidebarOpen: s.sidebarOpen,
+        fullscreen: s.fullscreen,
+        activePage: s.activePage,
+        showPaths: s.showPaths,
+        showLabels: s.showLabels,
+        showHeatmap: s.showHeatmap,
+        simSpeed: s.simSpeed,
+        theme: s.theme,
+        selectedRobot: s.selectedRobot,
+      }),
+    }
   )
 )

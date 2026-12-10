@@ -14,11 +14,14 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Depends, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+import csv
+import io
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, init_db
@@ -30,6 +33,7 @@ from app.schemas import (
     ExperimentOut, SimulationStartIn, SimulationSpeedIn, ExperimentCreate,
 )
 from app.simulation.grid import WarehouseGrid
+from app.simulation.fleet import FLEET_IDS
 
 # ---------------------------------------------------------------------------
 # Global simulation engine (single authoritative instance)
@@ -110,13 +114,54 @@ async def health():
 # ---------------------------------------------------------------------------
 # Robots
 # ---------------------------------------------------------------------------
+def _agent_to_robot_out(agent, index: int) -> Dict[str, Any]:
+    """Serialize a live simulation agent using the REST robot contract.
+
+    The DB rows are a seed/registry and are never updated while the simulation
+    runs, so reading them directly returned stale coordinates. The in-memory
+    agent is authoritative, exactly like the WebSocket feed.
+    """
+    return {
+        "id": index + 1,
+        "robot_id": agent.robot_id,
+        "name": agent.name,
+        "x": agent.x,
+        "y": agent.y,
+        "z": agent.z,
+        "grid_row": agent.row,
+        "grid_col": agent.col,
+        "state": agent.state,
+        "battery": agent.battery,
+        "speed": agent.speed,
+        "cargo_id": agent.cargo_id,
+        "cargo_quantity": agent.cargo_quantity,
+        "current_task_id": agent.current_task_id,
+        "target_x": agent.target_x,
+        "target_z": agent.target_z,
+        "target_row": agent.target_row,
+        "target_col": agent.target_col,
+        "health": agent.health,
+        "communication_status": agent.communication_status,
+        "last_heartbeat": datetime.fromtimestamp(agent.last_heartbeat, tz=timezone.utc),
+        "distance_travelled": agent.distance_travelled,
+        "color": agent.color,
+    }
+
+
 @app.get("/api/robots", response_model=List[RobotOut])
 async def list_robots(db: Session = Depends(get_db)):
+    eng = sim_engine
+    if eng is not None and eng.agents:
+        return [_agent_to_robot_out(eng.agents[rid], i)
+                for i, rid in enumerate(FLEET_IDS) if rid in eng.agents]
     return db.query(Robot).all()
 
 
 @app.get("/api/robots/{robot_id}", response_model=RobotOut)
 async def get_robot(robot_id: str, db: Session = Depends(get_db)):
+    eng = sim_engine
+    if eng is not None and robot_id in eng.agents:
+        return _agent_to_robot_out(eng.agents[robot_id], FLEET_IDS.index(robot_id))
     robot = db.query(Robot).filter(Robot.robot_id == robot_id).first()
     if not robot:
         raise HTTPException(status_code=404, detail="Robot not found")
@@ -450,6 +495,107 @@ async def dashboard_stats():
         warehouse_traffic="normal",
         system_health="healthy",
     )
+
+# ---------------------------------------------------------------------------
+# Network monitoring / controls
+# ---------------------------------------------------------------------------
+@app.get("/api/network")
+async def network_state():
+    return get_engine().get_network_state()
+
+
+@app.post("/api/network/{robot_id}/{mode}")
+async def network_set_mode(robot_id: str, mode: str,
+                           payload: Optional[Dict[str, str]] = Body(None)):
+    if payload and payload.get("mode"):
+        mode = payload["mode"]
+    if mode not in ("online", "offline", "delayed", "lossy"):
+        raise HTTPException(status_code=422, detail="mode must be online, offline, delayed or lossy")
+    ok = get_engine().set_communication(robot_id, mode)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Robot not found")
+    return {"robot_id": robot_id, "mode": mode}
+
+
+# ---------------------------------------------------------------------------
+# Scenario simulator
+# ---------------------------------------------------------------------------
+@app.get("/api/scenarios")
+async def scenarios():
+    return get_engine().get_scenario_state()
+
+
+@app.post("/api/scenarios/{scenario_id}/start")
+async def scenario_start(scenario_id: str):
+    try:
+        return get_engine().start_scenario(scenario_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown scenario")
+
+
+@app.post("/api/scenarios/{scenario_id}/pause")
+async def scenario_pause(scenario_id: str):
+    return {"paused": get_engine().pause_scenario()}
+
+
+@app.post("/api/scenarios/{scenario_id}/resume")
+async def scenario_resume(scenario_id: str):
+    return {"resumed": get_engine().resume_scenario()}
+
+
+@app.post("/api/scenarios/{scenario_id}/stop")
+async def scenario_stop(scenario_id: str):
+    return {"stopped": get_engine().stop_scenario()}
+
+
+@app.post("/api/scenarios/{scenario_id}/reset")
+async def scenario_reset(scenario_id: str):
+    get_engine().reset()
+    return {"reset": True}
+
+
+# ---------------------------------------------------------------------------
+# Analytics
+# ---------------------------------------------------------------------------
+@app.get("/api/analytics")
+async def analytics():
+    return get_engine().get_analytics()
+
+
+@app.get("/api/analytics/export")
+async def analytics_export(format: str = "json"):
+    eng = get_engine()
+    data = eng.get_analytics()
+    stamp = __import__("datetime").datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    if format.lower() == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["timestamp", "completed", "pending", "avg_delivery_time",
+                         "distance", "energy", "avg_battery", "utilization",
+                         "collisions", "deadlocks", "network_reliability", "throughput"])
+        for row in data["history"]:
+            writer.writerow([row.get("timestamp"), row.get("completed"), row.get("pending"),
+                             row.get("avg_delivery_time"), row.get("distance"), row.get("energy"),
+                             row.get("avg_battery"), row.get("utilization"), row.get("collisions"),
+                             row.get("deadlocks"), row.get("network_reliability"), row.get("throughput")])
+        return Response(content=buf.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="routara-analytics-{stamp}.csv"'})
+    return Response(content=json.dumps(data, default=str), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="routara-analytics-{stamp}.json"'})
+
+
+@app.get("/api/robots/{robot_id}/telemetry")
+async def robot_telemetry(robot_id: str):
+    agent = get_engine().agents.get(robot_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Robot not found")
+    return agent.to_dict()
+
+
+@app.get("/api/experiments/comparison")
+async def experiments_comparison():
+    return get_engine().get_experiment_comparison()
+
 
 # ---------------------------------------------------------------------------
 # WebSocket

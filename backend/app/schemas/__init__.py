@@ -17,7 +17,7 @@ class RobotBase(BaseModel):
     state: str = "IDLE"
     battery: float = 100.0
     speed: float = 2.0
-    cargo_id: Optional[int] = None
+    cargo_id: Optional[str] = None
     cargo_quantity: int = 0
     current_task_id: Optional[str] = None
     target_x: Optional[float] = None

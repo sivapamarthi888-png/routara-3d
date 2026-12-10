@@ -9,6 +9,11 @@ export type CameraAction =
   | "zoomOut"
   | "reset"
   | "auto"
+  | "cinematic"
+  | "isometric"
+  | "top"
+  | "free"
+  | "follow"
 
 /** Dispatch a camera command to whichever 3D warehouse canvas is mounted. */
 export function sendCamera(action: CameraAction) {

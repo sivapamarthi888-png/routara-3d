@@ -1,9 +1,10 @@
 import { useEffect, useState, useCallback } from "react"
 import { useSimStore } from "@/store/simulation"
 import { useNavigate } from "react-router-dom"
-import InteractiveWarehouse from "@/warehouse/WarehouseScene"
+import InteractiveWarehouse, { type RobotDiagnostic } from "@/warehouse/WarehouseScene"
 import CameraButtons from "@/warehouse/CameraButtons"
 import { createDelivery, listLocations } from "@/services/api"
+import { robotColor } from "@/lib/robotVisuals"
 import {
   Panel,
   Badge,
@@ -55,6 +56,8 @@ export default function WarehousePage() {
   const [creating, setCreating] = useState(false)
   const [lastCreated, setLastCreated] = useState<string | null>(null)
   const [manual, setManual] = useState({ x: "", z: "", row: "", col: "" })
+  const [diagnostics, setDiagnostics] = useState<RobotDiagnostic[]>([])
+  const [diagOpen, setDiagOpen] = useState(false)
 
   useEffect(() => {
     listLocations().then(setLocations).catch(() => {})
@@ -157,7 +160,42 @@ export default function WarehousePage() {
     <div className="h-full w-full relative overflow-hidden bg-graphite">
       {/* Full-screen warehouse canvas layer */}
       <div className="layer-canvas">
-        <InteractiveWarehouse />
+        <InteractiveWarehouse onDiagnostics={setDiagnostics} />
+      </div>
+
+      {/* Robot visibility diagnostic — every row comes from real backend telemetry. */}
+      <div className="absolute left-4 top-10 z-30 w-[22rem] max-w-[calc(100%-2rem)]">
+        <button
+          onClick={() => setDiagOpen((v) => !v)}
+          className="mb-1 flex items-center gap-2 rounded border border-steel/50 bg-graphite/90 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-gray-300 backdrop-blur-md hover:border-cyan-500/50"
+        >
+          <span className={`h-1.5 w-1.5 rounded-full ${diagnostics.length === 5 && diagnostics.every((d) => d.model === "ready") ? "bg-emerald-400" : "bg-amber-400"}`} />
+          Robot visibility ({diagnostics.filter((d) => d.visible).length}/{diagnostics.length || 5} on screen)
+          <span className="text-gray-500">{diagOpen ? "▾" : "▸"}</span>
+        </button>
+        {diagOpen && (
+          <div className="rounded-lg border border-steel/50 bg-graphite/95 p-2 backdrop-blur-md shadow-xl">
+            <div className="grid grid-cols-[1.1fr_0.9fr_0.7fr_1fr_0.8fr_0.9fr] gap-1 border-b border-steel/40 px-1 pb-1 text-[9px] uppercase tracking-wide text-gray-500">
+              <span>Robot</span><span>Model</span><span>Visible</span><span>World</span><span>Grid</span><span>State</span>
+            </div>
+            {diagnostics.length === 0 && (
+              <div className="px-1 py-2 text-[10px] text-gray-500">Waiting for the 3D scene…</div>
+            )}
+            {diagnostics.map((d) => (
+              <div key={d.robot_id} className="grid grid-cols-[1.1fr_0.9fr_0.7fr_1fr_0.8fr_0.9fr] items-center gap-1 px-1 py-1 font-mono text-[9px] text-gray-300">
+                <span className="flex items-center gap-1 font-sans font-semibold">
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: robotColor({ robot_id: d.robot_id }) }} />
+                  {d.robot_id}
+                </span>
+                <span className={d.model === "ready" ? "text-emerald-400" : "text-rose-400"}>{d.model}</span>
+                <span className={d.visible ? "text-emerald-400" : "text-amber-400"}>{d.visible ? "yes" : "no"}</span>
+                <span>{Number.isFinite(d.x) ? `${d.x.toFixed(1)}, ${d.z.toFixed(1)}` : "—"}</span>
+                <span>{d.row >= 0 ? `R${d.row} C${d.col}` : "—"}</span>
+                <span className="truncate">{d.state}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Right control panel */}
@@ -206,7 +244,10 @@ export default function WarehousePage() {
                   selectedRobot === r.robot_id ? "border-cyan-500 bg-cyan-500/10" : "border-steel/30 bg-black/20"
                 }`}
               >
-                <div className="w-10 h-6 rounded bg-black/40 flex items-center justify-center text-[10px] font-bold text-cyan-400 border border-cyan-500/30">
+                <div
+                  className="w-10 h-6 rounded bg-black/40 flex items-center justify-center text-[10px] font-bold border"
+                  style={{ color: robotColor(r), borderColor: `${robotColor(r)}66` }}
+                >
                   {r.robot_id.replace("AMR-", "")}
                 </div>
                 <div className="flex-1 min-w-0">

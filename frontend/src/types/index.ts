@@ -28,6 +28,18 @@ export interface Robot {
   total_energy_consumed: number
   tasks_completed: number
   failures: number
+  actual_speed?: number
+  direction?: string
+  remaining_distance?: number
+  eta_seconds?: number
+  activity?: string
+  state_since?: number
+  messages_sent?: number
+  messages_received?: number
+  messages_failed?: number
+  messages_delayed?: number
+  latency_ms?: number
+  comm_mode?: string
   route: RouteWaypoint[]
   route_index: number
   activity_timeline: string[]
@@ -123,6 +135,9 @@ export interface SimState {
   reservations: any
   metrics: any
   controller: any
+  network?: any
+  scenario?: any
+  analytics?: any
   recent_events?: LogEntry[]
   timestamp: string
 }

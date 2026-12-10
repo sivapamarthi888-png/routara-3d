@@ -1,7 +1,7 @@
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom"
 import { lazy, Suspense, useEffect } from "react"
 import { useSimStore } from "@/store/simulation"
-import { connectWebSocket, simStart, simState, health } from "@/services/api"
+import { connectWebSocket, simStart, simState } from "@/services/api"
 import Sidebar from "@/components/Sidebar"
 import Topbar from "@/components/Topbar"
 import { Truck, Bot, Package, Activity, Network, ShieldAlert, LayoutDashboard, BarChart, FileText, Settings, AlertTriangle, Monitor } from "lucide-react"
@@ -30,7 +30,7 @@ export default function App() {
 }
 
 function Shell() {
-  const { setConnected, connected, sim, setState, theme } = useSimStore()
+  const { connected, sim, setState, theme } = useSimStore()
   const location = useLocation()
 
   useEffect(() => {
@@ -40,9 +40,10 @@ function Shell() {
   }, [theme])
 
   useEffect(() => {
-    health().then(() => setConnected(true)).catch(() => setConnected(false))
+    // `connected` is owned by the WebSocket lifecycle — an HTTP health check
+    // must not paint the topbar green when the live feed is down.
     connectWebSocket()
-  }, [setConnected])
+  }, [])
 
   useEffect(() => {
     if (!connected) return

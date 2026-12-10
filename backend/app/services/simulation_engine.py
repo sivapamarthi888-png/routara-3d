@@ -24,6 +24,7 @@ from app.models import (
     Base, Robot, Task, InventoryItem, ChargingStation, Zone, EventLog, Experiment, Reservation
 )
 from app.simulation.grid import WarehouseGrid
+from app.simulation.fleet import FLEET_SPEC, FLEET_IDS, FLEET_BY_ID, canonical_color, canonical_name, safe_home_cells
 from app.agents.robot_agent import RobotAgent, RouteWaypoint
 from app.reservations.reservation_table import ReservationTable
 from app.pathfinding.astar import astar, Cell
@@ -36,6 +37,21 @@ CELL_SIZE = 2.0
 ROBOT_SPEED_CELLS_PER_SEC = 2.0
 PICKUP_DWELL_SEC = 3.0
 DELIVERY_DWELL_SEC = 3.0
+
+SCENARIO_DEFS = {
+    "normal": {"name": "Normal Operations", "description": "Five agents run the standard decentralized delivery flow."},
+    "high_traffic": {"name": "High Traffic", "description": "Extra delivery demand and faster operations stress the bidding loop."},
+    "congestion": {"name": "Multiple Robot Congestion", "description": "Several orders target the same delivery zone, forcing reservation negotiation."},
+    "blocked_aisle": {"name": "Blocked Aisle", "description": "A navigable aisle cell is blocked; active robots must replan."},
+    "robot_failure": {"name": "Robot Failure", "description": "AMR-03 fails mid-operation and its work is redistributed."},
+    "network_failure": {"name": "Network Failure", "description": "AMR-02 and AMR-04 lose connectivity; peers continue without them."},
+    "low_battery": {"name": "Low Battery Emergency", "description": "Two agents hit low battery and are dispatched to charging."},
+    "charging_congestion": {"name": "Charging Station Congestion", "description": "Charging capacity is reduced while multiple robots need power."},
+    "deadlock": {"name": "Deadlock Situation", "description": "Opposing traffic creates a reservation cycle that deadlock recovery must break."},
+    "dynamic_obstacle": {"name": "Dynamic Obstacle", "description": "A new obstacle appears directly on the busiest robot's route."},
+    "multi_delivery": {"name": "Multiple Simultaneous Deliveries", "description": "Six deliveries are released at once across all zones."},
+    "stress_test": {"name": "Full Fleet Stress Test", "description": "Ten deliveries at 2x speed exercise the whole fleet and network."},
+}
 
 
 def now_iso() -> str:
@@ -92,36 +108,63 @@ class SimulationEngine:
         # the operator can watch bids, reservations, collisions and handoffs).
         self.recent_events: deque = deque(maxlen=120)
 
+        # Dynamic environment / scenario state. _base_obstacles preserves the
+        # static warehouse layout so scenario obstacles can always be removed.
+        self._base_obstacles = set(self.grid.obstacles)
+        self.dynamic_obstacles: set = set()
+        self.scenario: Optional[Dict[str, Any]] = None
+        self.scenario_events: deque = deque(maxlen=240)
+        self._scheduled_actions: List[Dict[str, Any]] = []
+        self.analytics_history: deque = deque(maxlen=600)
+        self._last_analytics_sample = 0.0
+
+        # Aggregate network counters (derived from real simulation events).
+        self.network_sent = 0
+        self.network_received = 0
+        self.network_failed = 0
+        self.network_delayed = 0
+
         # Initialize database + seed data
         init_db()
         self._seed_database()
+        # Hydrate the canonical fleet immediately. Without this the engine has
+        # zero agents until someone presses Start, so the first WebSocket
+        # snapshot (and the 3D warehouse) showed no robots at all.
+        self._load_robots_from_db()
 
     # ---------------- seeding ----------------
     def _seed_database(self) -> None:
         db = SessionLocal()
         try:
-            # Seed 5 robots if not present
-            if db.query(Robot).count() == 0:
-                robot_colors = ["#00d4ff", "#ff6b6b", "#4ecdc4", "#feca57", "#ff9ff3"]
-                # Front staging row 28, spread across navigable aisle columns
-                start_positions = [
-                    (28, 4), (28, 11), (28, 18), (28, 25), (28, 7),
-                ]
-                for i in range(5):
-                    r, c = start_positions[i]
-                    x, z = self.grid.grid_to_world(r, c)
+            # Upsert the canonical fleet. The old code only seeded when the table
+            # was completely empty, so a partially-populated registry stayed
+            # permanently short of robots.
+            homes = safe_home_cells(self.grid)
+            for spec in FLEET_SPEC:
+                robot_id = str(spec["robot_id"])
+                row, col = homes[robot_id]
+                x, z = self.grid.grid_to_world(row, col)
+                rb = db.query(Robot).filter(Robot.robot_id == robot_id).first()
+                if rb is None:
                     rb = Robot(
-                        robot_id=f"AMR-{i+1:02d}",
-                        name=f"Autonomous Mobile Robot {i+1}",
+                        robot_id=robot_id,
+                        name=canonical_name(robot_id),
                         x=x, y=0.0, z=z,
-                        grid_row=r, grid_col=c,
+                        grid_row=row, grid_col=col,
                         state="IDLE",
                         battery=100.0,
                         speed=ROBOT_SPEED_CELLS_PER_SEC,
-                        color=robot_colors[i],
+                        color=canonical_color(robot_id),
                     )
                     db.add(rb)
-                db.commit()
+                else:
+                    # Repair stale identity data (older seeds used a different
+                    # palette) and park the robot on its canonical home cell.
+                    rb.name = canonical_name(robot_id)
+                    rb.color = canonical_color(robot_id)
+                    rb.x, rb.y, rb.z = x, 0.0, z
+                    rb.grid_row, rb.grid_col = row, col
+            db.commit()
 
             # Seed inventory items at rack-adjacent pickup-adjacent cells
             if db.query(InventoryItem).count() == 0:
@@ -201,40 +244,52 @@ class SimulationEngine:
 
     # ---------------- public control API ----------------
     def _load_robots_from_db(self) -> None:
-        """Hydrate in-memory robot agents from the authoritative DB table."""
+        """Hydrate the canonical five-agent fleet from the DB registry.
+
+        Only the canonical AMR-01..AMR-05 rows are used, and every agent is
+        placed on a unique navigable staging cell. This guarantees the fleet can
+        never be missing robots, duplicated, or spawned inside a rack/wall.
+        """
         db = SessionLocal()
         try:
             rows = db.query(Robot).all()
         finally:
             db.close()
+        by_id = {row.robot_id: row for row in rows}
+        homes = safe_home_cells(self.grid)
+
         self.agents = {}
-        robot_colors = ["#00d4ff", "#ff6b6b", "#4ecdc4", "#feca57", "#ff9ff3"]
-        for idx, row in enumerate(rows):
-            color = robot_colors[idx % len(robot_colors)]
+        for spec in FLEET_SPEC:
+            robot_id = str(spec["robot_id"])
+            row = by_id.get(robot_id)
+            row_cell = homes[robot_id]
+            x, z = self.grid.grid_to_world(*row_cell)
             agent = RobotAgent(
-                robot_id=row.robot_id,
-                name=row.name,
-                color=color,
+                robot_id=robot_id,
+                name=canonical_name(robot_id),
+                color=canonical_color(robot_id),
                 grid=self.grid,
                 reservation_table=self.reservation_table,
-                x=row.x, y=row.y, z=row.z,
-                row=row.grid_row, col=row.grid_col,
-                state=row.state,
-                battery=row.battery,
-                speed=row.speed,
-                health=row.health,
-                communication_status=row.communication_status,
+                x=x, y=0.0, z=z,
+                row=row_cell[0], col=row_cell[1],
+                state=row.state if row is not None else "IDLE",
+                battery=row.battery if row is not None else 100.0,
+                speed=row.speed if row is not None else ROBOT_SPEED_CELLS_PER_SEC,
+                health=row.health if row is not None else "healthy",
+                communication_status=row.communication_status if row is not None else "online",
             )
-            # sync persisted task/cargo fields
-            agent.current_task_id = row.current_task_id
-            agent.cargo_id = row.cargo_id
-            agent.cargo_quantity = row.cargo_quantity
-            agent.delivery_row, agent.delivery_col = row.target_row, row.target_col
-            agent.delivery_label = None
-            agent.distance_travelled = row.distance_travelled
-            agent.target_row, agent.target_col = row.target_row, row.target_col
-            agent.target_x, agent.target_z = row.target_x, row.target_z
-            agent.set_position(row.grid_row, row.grid_col)
+            if row is not None:
+                # sync persisted task/cargo fields (read-only mirrors of the DB)
+                agent.current_task_id = row.current_task_id
+                agent.cargo_id = row.cargo_id
+                agent.cargo_quantity = row.cargo_quantity
+                agent.delivery_row, agent.delivery_col = row.target_row, row.target_col
+                agent.delivery_label = None
+                agent.distance_travelled = row.distance_travelled
+                agent.target_row, agent.target_col = row.target_row, row.target_col
+                agent.target_x, agent.target_z = row.target_x, row.target_z
+            agent.set_position(*row_cell)
+            agent.last_x, agent.last_z = agent.x, agent.z
             agent.heartbeat()
             self.agents[agent.robot_id] = agent
         # Sync derived lookup tables from grid/DB
@@ -305,29 +360,80 @@ class SimulationEngine:
             self._thread.join(timeout=5.0)
 
     def reset(self) -> None:
-        """Return the fleet to its staging row and drop all live tasks.
-
-        Used by the automated test runner so each centralized/decentralized run
-        starts from an identical, empty workload instead of inheriting tasks from
-        earlier experiments (which made "one order" look like fleet-wide motion).
-        """
-        start_positions = [(28, 4), (28, 11), (28, 18), (28, 25), (28, 7)]
+        """Full operator reset: fleet, tasks, network and scenario environment."""
+        self._reset_fleet()
         with self._lock:
-            for idx, (robot_id, agent) in enumerate(sorted(self.agents.items())):
-                row, col = start_positions[idx % len(start_positions)]
+            for cell in list(self.dynamic_obstacles):
+                self.grid.obstacles.discard(cell)
+            self.dynamic_obstacles.clear()
+            self.grid.obstacles = set(self._base_obstacles)
+            self.scenario = None
+            self.scenario_events.clear()
+            self._scheduled_actions.clear()
+            self.analytics_history.clear()
+            for cs in self.charging_stations:
+                cs["is_occupied"] = False
+        self._log_event("FLEET_RESET", description="Fleet returned to staging; task register and scenario cleared")
+
+    def _persist_fleet(self, homes: Optional[Dict[str, Tuple[int, int]]] = None) -> None:
+        """Write live staging positions/identity back to the robot registry."""
+        homes = homes or safe_home_cells(self.grid)
+        db = SessionLocal()
+        try:
+            for robot_id in FLEET_IDS:
+                row = db.query(Robot).filter(Robot.robot_id == robot_id).first()
+                if row is None:
+                    continue
+                r, c = homes[robot_id]
+                x, z = self.grid.grid_to_world(r, c)
+                row.x, row.y, row.z = x, 0.0, z
+                row.grid_row, row.grid_col = r, c
+                row.name = canonical_name(robot_id)
+                row.color = canonical_color(robot_id)
+            db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+    def _reset_fleet(self) -> None:
+        """Return the canonical fleet to unique staging cells and drop live tasks.
+
+        Positions are persisted back to the DB so a backend restart (or the
+        start() reload) cannot resurrect stale, overlapping coordinates.
+        """
+        homes = safe_home_cells(self.grid)
+        with self._lock:
+            for robot_id in FLEET_IDS:
+                agent = self.agents.get(robot_id)
+                if agent is None:
+                    continue
+                row, col = homes[robot_id]
                 agent.set_position(row, col)
+                agent.color = canonical_color(robot_id)
+                agent.name = canonical_name(robot_id)
                 agent.battery = 100.0
                 agent.health = "healthy"
                 agent.communication_status = "online"
+                agent.comm_mode = "online"
+                agent.latency_ms = 0.0
                 agent.current_task_id = None
                 agent.cargo_id = None
                 agent.cargo_quantity = 0
                 agent.pickup_row = agent.pickup_col = None
                 agent.delivery_row = agent.delivery_col = None
                 agent.delivery_label = None
+                agent.target_row = agent.target_col = None
+                agent.target_x = agent.target_z = None
+                agent.actual_speed = 0.0
+                agent.direction = "—"
+                agent.last_x, agent.last_z = agent.x, agent.z
                 agent.clear_route()
                 agent.set_state("IDLE")
+                agent.activity_timeline.clear()
+                agent._log(f"Robot {agent.robot_id} reset to staging")
                 self.reservation_table.release_all_for_robot(robot_id)
+            self._persist_fleet(homes)
             self.tasks.clear()
             self.interrupted_task_ids.clear()
             self.collision_events = 0
@@ -340,7 +446,6 @@ class SimulationEngine:
                 "distance": float(self.total_distance),
                 "energy": float(self.total_energy),
             }
-        self._log_event("FLEET_RESET", description="Fleet returned to staging; task register cleared")
 
     def set_speed(self, multiplier: float) -> None:
         with self._lock:
@@ -648,8 +753,15 @@ class SimulationEngine:
                 self._send_to_charging(agent)
                 continue
 
+            if agent.state == "CHARGING":
+                self._execute_charging(agent)
+                agent.heartbeat()
+                continue
+
             # Execute current task
             self._execute_task_step(agent)
+            if agent.state not in ("ASSIGNED", "MOVING_TO_PICKUP", "MOVING_TO_DELIVERY", "PICKING", "DELIVERING", "REROUTING"):
+                agent.record_motion(0.0, 0.0, DT)
 
             # heartbeat
             agent.heartbeat()
@@ -679,6 +791,24 @@ class SimulationEngine:
         agent.set_state("CHARGING")
         self._log_event("ROBOT_CHARGING", robot_id=agent.robot_id,
                         description=f"{agent.robot_id} heading to charging station {best['station_id']}")
+
+    def _execute_charging(self, agent: RobotAgent) -> None:
+        if agent.has_route():
+            self._move_along_route(agent)
+            if agent.route_index >= len(agent.route):
+                agent.clear_route()
+            return
+        agent.charge(DT * self.speed_multiplier)
+        agent.record_motion(0.0, 0.0, DT)
+        if agent.battery >= 99.5:
+            station_id = getattr(agent, "charging_station_id", None)
+            for cs in self.charging_stations:
+                if cs["station_id"] == station_id:
+                    cs["is_occupied"] = False
+            agent.charging_station_id = None
+            agent.set_state("IDLE")
+            self._log_event("CHARGING_COMPLETE", robot_id=agent.robot_id,
+                            description=f"{agent.robot_id} charged to {agent.battery:.1f}%")
 
     def _execute_task_step(self, agent: RobotAgent) -> None:
         task_id = agent.current_task_id
@@ -760,10 +890,12 @@ class SimulationEngine:
             return
         step = min(max_step, dist)
         if step > 0:
+            before_x, before_z = agent.x, agent.z
             agent.x += (dx / dist) * step
             agent.z += (dz / dist) * step
             agent.distance_travelled += step
             self.total_distance += step
+            agent.record_motion(agent.x - before_x, agent.z - before_z, DT)
         # Real peer telemetry: while a robot is driving, broadcast its live
         # position/progress so the operator can watch inter-robot comms.
         now_ts = time.time()
@@ -967,6 +1099,387 @@ class SimulationEngine:
             self.primary_controller_healthy = True  # restored via backup
             self._log_event("FAILOVER_COMPLETE", description="Backup controller recovered operations")
 
+    # ---------------- network simulation ----------------
+    def set_communication(self, robot_id: str, mode: str) -> bool:
+        """Apply a real connectivity mode to one agent.
+
+        offline — excluded from bidding, heartbeat goes stale, task is re-queued
+        delayed — keeps working but messages accrue latency
+        lossy   — keeps working, a share of messages fails
+        online  — restored
+        """
+        with self._lock:
+            agent = self.agents.get(robot_id)
+            if not agent:
+                return False
+            mode = mode.lower()
+            agent.comm_mode = mode
+            if mode == "offline":
+                agent.communication_status = "offline"
+                agent.health = "unreachable"
+                agent.latency_ms = 999.0
+                if agent.current_task_id and agent.current_task_id in self.tasks:
+                    task = self.tasks[agent.current_task_id]
+                    task["last_robot_id"] = robot_id
+                    task["status"] = "PENDING"
+                    task["assigned_robot_id"] = None
+                    task["started_at"] = None
+                    self.interrupted_task_ids.add(task["task_id"])
+                agent.current_task_id = None
+                agent.cargo_id = None
+                agent.cargo_quantity = 0
+                agent.clear_route()
+                agent.set_state("OFFLINE")
+                self.reservation_table.release_all_for_robot(robot_id)
+                self.failure_injected_at = self.failure_injected_at or time.time()
+                self.failure_detected_at = time.time()
+                self._log_event("COMMUNICATION_LOST", robot_id=robot_id, severity="critical",
+                                description=f"{robot_id} disconnected from the fleet network")
+            elif mode == "delayed":
+                agent.communication_status = "delayed"
+                agent.health = "healthy"
+                agent.latency_ms = 320.0
+                self._log_event("NETWORK_DELAY", robot_id=robot_id, severity="warning",
+                                description=f"{robot_id} link delayed (~320 ms)")
+            elif mode == "lossy":
+                agent.communication_status = "lossy"
+                agent.health = "healthy"
+                agent.latency_ms = 140.0
+                self._log_event("PACKET_LOSS", robot_id=robot_id, severity="warning",
+                                description=f"{robot_id} link experiencing packet loss")
+            else:
+                was_offline = agent.communication_status != "online"
+                agent.communication_status = "online"
+                agent.comm_mode = "online"
+                agent.health = "healthy"
+                agent.latency_ms = 0.0
+                if was_offline:
+                    agent.set_state("IDLE")
+                    agent.heartbeat()
+                    self.last_recovery_at = time.time()
+                    self._log_event("COMMUNICATION_RESTORED", robot_id=robot_id,
+                                    severity="success",
+                                    description=f"{robot_id} reconnected to the fleet network")
+            return True
+
+    def get_network_state(self) -> Dict[str, Any]:
+        agents = []
+        for a in sorted(self.agents.values(), key=lambda x: x.robot_id):
+            total = max(1, a.messages_sent)
+            agents.append({
+                "robot_id": a.robot_id,
+                "state": a.state,
+                "communication_status": a.communication_status,
+                "comm_mode": a.comm_mode,
+                "last_heartbeat": a.last_heartbeat,
+                "heartbeat_age": round(time.time() - a.last_heartbeat, 1),
+                "messages_sent": a.messages_sent,
+                "messages_received": a.messages_received,
+                "messages_failed": a.messages_failed,
+                "messages_delayed": a.messages_delayed,
+                "latency_ms": a.latency_ms,
+                "reliability": round((total - a.messages_failed) / total, 3),
+            })
+        total = self.network_received + self.network_failed
+        reliability = (self.network_received / total) if total else 1.0
+        online = sum(1 for a in self.agents.values() if a.communication_status == "online")
+        return {
+            "agents": agents,
+            "sent": self.network_sent,
+            "received": self.network_received,
+            "failed": self.network_failed,
+            "delayed": self.network_delayed,
+            "reliability": round(reliability, 4),
+            "online": online,
+            "total": len(self.agents),
+            "health": "healthy" if reliability >= 0.95 and online == len(self.agents) else
+                      ("degraded" if online > 0 else "critical"),
+        }
+
+    # ---------------- scenario simulator ----------------
+    def _scenario_log(self, description: str, severity: str = "info") -> None:
+        self.scenario_events.append({
+            "timestamp": now_iso(), "description": description, "severity": severity,
+        })
+
+    def _spawn_delivery(self, index: int, zone: Optional[Dict[str, Any]] = None,
+                        cargo: Optional[str] = None) -> Optional[str]:
+        zones = self.grid.delivery_zones or []
+        if zone is None and zones:
+            zone = zones[index % len(zones)]
+        if zone is None:
+            return None
+        return self.add_delivery({
+            "cargo_name": cargo or f"Scenario Cargo {index + 1}",
+            "cargo_type": "package",
+            "quantity": 1 + (index % 3),
+            "weight": 1.0 + (index % 4) * 0.5,
+            "priority": 1 + (index % 5),
+            "destination_x": zone["x"], "destination_z": zone["z"],
+            "destination_row": zone["row"], "destination_col": zone["col"],
+            "destination_label": zone["label"], "destination_method": "predefined",
+        })
+
+    def _block_cell(self, row: int, col: int) -> None:
+        self.dynamic_obstacles.add((row, col))
+        self.grid.obstacles.add((row, col))
+
+    def _force_replan_all(self, reason: str) -> None:
+        for agent in self.agents.values():
+            if agent.state in ("IDLE", "FAILED", "OFFLINE", "CHARGING") or not agent.current_task_id:
+                continue
+            task = self.tasks.get(agent.current_task_id)
+            if not task:
+                continue
+            goal = ((agent.pickup_row, agent.pickup_col)
+                    if task["status"] in ("ASSIGNED", "MOVING_TO_PICKUP", "PICKING")
+                    else (agent.delivery_row, agent.delivery_col))
+            self.reservation_table.release_all_for_robot(agent.robot_id)
+            path = astar((agent.row, agent.col), goal, self.grid.rows, self.grid.cols,
+                         self.grid.obstacles)
+            if path:
+                agent.assign_route(path, int(time.time() * 10))
+                agent.set_state("REROUTING")
+                self._log_event("REROUTING", robot_id=agent.robot_id, task_id=task["task_id"],
+                                description=f"{agent.robot_id} replanned after {reason}")
+            else:
+                agent.set_state("WAITING")
+                self._log_event("NO_PATH", robot_id=agent.robot_id, task_id=task["task_id"],
+                                severity="warning",
+                                description=f"{agent.robot_id} has no path after {reason}; waiting")
+
+    def start_scenario(self, scenario_id: str) -> Dict[str, Any]:
+        if scenario_id not in SCENARIO_DEFS:
+            raise KeyError(scenario_id)
+        meta = SCENARIO_DEFS[scenario_id]
+        # Deterministic start for every scenario.
+        self.stop()
+        self.reset()
+        self.start(mode="DECENTRALIZED")
+        with self._lock:
+            self.scenario = {
+                "id": scenario_id,
+                "name": meta["name"],
+                "description": meta["description"],
+                "status": "running",
+                "started_at": now_iso(),
+                "started_ts": time.time(),
+            }
+            self.scenario_events.clear()
+            self._scenario_log(f"Scenario started: {meta['name']}")
+
+        if scenario_id in ("high_traffic", "stress_test", "multi_delivery"):
+            count = 10 if scenario_id == "stress_test" else 6
+            for i in range(count):
+                self._spawn_delivery(i, cargo=f"{meta['name']} order {i + 1}")
+            if scenario_id in ("high_traffic", "stress_test"):
+                self.set_speed(2.0)
+            self._scenario_log(f"Released {count} simultaneous deliveries")
+        elif scenario_id == "congestion":
+            zones = self.grid.delivery_zones or []
+            target = zones[0] if zones else None
+            for i in range(5):
+                self._spawn_delivery(i, zone=target, cargo=f"Congestion order {i + 1}")
+            self._scenario_log("Five deliveries target the same unloading zone")
+        elif scenario_id == "blocked_aisle":
+            cell = next(((r, c) for r in range(5, 26) for c in range(5, 26)
+                         if self.grid.is_navigable_cell(r, c)), (15, 15))
+            self._block_cell(*cell)
+            self._scenario_log(f"Aisle cell {cell} blocked by a fallen pallet", "warning")
+            self._force_replan_all("blocked aisle")
+        elif scenario_id == "robot_failure":
+            self._spawn_delivery(0)
+            self.inject_robot_failure("AMR-03")
+            self._scenario_log("AMR-03 failed; unfinished work re-queued for peers", "critical")
+        elif scenario_id == "network_failure":
+            self._spawn_delivery(0)
+            self.set_communication("AMR-02", "offline")
+            self.set_communication("AMR-04", "offline")
+            self._scenario_log("AMR-02 and AMR-04 disconnected; remaining agents continue", "critical")
+            self._scheduled_actions.append({"at": time.time() + 12.0, "action": "restore_network"})
+        elif scenario_id == "low_battery":
+            for rid in ("AMR-01", "AMR-03"):
+                if rid in self.agents:
+                    self.agents[rid].battery = 12.0
+            self._scenario_log("AMR-01 and AMR-03 at critical battery; charging dispatched", "warning")
+        elif scenario_id == "charging_congestion":
+            for idx, cs in enumerate(self.charging_stations):
+                cs["is_occupied"] = idx > 0
+            for rid in ("AMR-01", "AMR-02", "AMR-04"):
+                if rid in self.agents:
+                    self.agents[rid].battery = 18.0
+            self._scenario_log("Only one charging bay available for three low-battery agents", "warning")
+        elif scenario_id == "deadlock":
+            ids = sorted(self.agents)
+            if len(ids) >= 2:
+                a, b = self.agents[ids[0]], self.agents[ids[1]]
+                a.set_position(14, 14)
+                b.set_position(14, 15)
+                a.set_state("WAITING")
+                b.set_state("WAITING")
+                a.state_entered_at = time.time() - 8.0
+                b.state_entered_at = time.time() - 8.0
+                self._scenario_log("Opposing agents stalled nose-to-nose; deadlock watchdog armed", "warning")
+        elif scenario_id == "dynamic_obstacle":
+            busy = max(self.agents.values(), key=lambda a: a.distance_travelled)
+            self._spawn_delivery(0)
+            wp = busy.next_waypoint()
+            row, col = (wp.row, wp.col) if wp else (busy.row + 1, busy.col)
+            self._block_cell(row, col)
+            self._scenario_log(f"Dynamic obstacle appeared at {row},{col} on {busy.robot_id}'s route", "warning")
+            self._force_replan_all("dynamic obstacle")
+        elif scenario_id == "normal":
+            self._spawn_delivery(0)
+            self._scenario_log("Nominal operations: one order dispatched through normal bidding")
+
+        return self.get_scenario_state()
+
+    def pause_scenario(self) -> bool:
+        if not self.scenario:
+            return False
+        self.pause()
+        self.scenario["status"] = "paused"
+        self._scenario_log("Scenario paused")
+        return True
+
+    def resume_scenario(self) -> bool:
+        if not self.scenario:
+            return False
+        self.resume()
+        self.scenario["status"] = "running"
+        self._scenario_log("Scenario resumed")
+        return True
+
+    def stop_scenario(self) -> bool:
+        if not self.scenario:
+            return False
+        self.stop()
+        self.scenario["status"] = "stopped"
+        self._scenario_log("Scenario stopped")
+        return True
+
+    def get_scenario_state(self) -> Dict[str, Any]:
+        meta = dict(self.scenario) if self.scenario else None
+        results = None
+        if meta:
+            m = self.get_metrics()
+            results = {
+                "completed": m["completed_deliveries"],
+                "pending": m["pending_tasks"],
+                "avg_delivery_time": m["average_delivery_time"],
+                "distance": m["total_distance"],
+                "energy": m["total_energy"],
+                "collisions": m["collision_events"],
+                "deadlocks": m["deadlock_events"],
+                "throughput": m["throughput"],
+            }
+        return {
+            "scenario": meta,
+            "events": list(self.scenario_events),
+            "results": results,
+            "definitions": SCENARIO_DEFS,
+        }
+
+    # ---------------- analytics ----------------
+    def get_analytics(self) -> Dict[str, Any]:
+        m = self.get_metrics()
+        network = self.get_network_state()
+        total = len(self.agents)
+        busy = sum(1 for a in self.agents.values()
+                   if a.state not in ("IDLE", "FAILED", "OFFLINE"))
+        utilization = (busy / total * 100.0) if total else 0.0
+        tasks = list(self.tasks.values())
+        completed_times = []
+        for t in tasks:
+            if t.get("started_at") and t.get("completed_at"):
+                try:
+                    completed_times.append((
+                        datetime.fromisoformat(t["completed_at"]) -
+                        datetime.fromisoformat(t["started_at"])
+                    ).total_seconds())
+                except ValueError:
+                    pass
+        summary = {
+            **m,
+            "total_requests": len(tasks),
+            "completed_deliveries": sum(1 for t in tasks if t["status"] == "COMPLETED"),
+            "pending_deliveries": sum(1 for t in tasks if t["status"] in ("PENDING", "BIDDING", "WAITING_FOR_INVENTORY")),
+            "failed_deliveries": sum(1 for t in tasks if t["status"] in ("FAILED", "CANCELLED")),
+            "robot_utilization": round(utilization, 1),
+            "network_reliability": round(network["reliability"] * 100.0, 1),
+            "rerouting_events": sum(1 for e in self.recent_events if e["event_type"] == "REROUTING"),
+            "collision_prevention_events": self.collision_events,
+            "deadlock_recovery_events": self.deadlock_events,
+            "delivery_times": [round(x, 1) for x in completed_times],
+            "network": network,
+        }
+        return {
+            "summary": summary,
+            "history": list(self.analytics_history),
+            "robots": [a.to_dict() for a in sorted(self.agents.values(), key=lambda x: x.robot_id)],
+        }
+
+    def _sample_analytics(self) -> None:
+        now = time.time()
+        if now - self._last_analytics_sample < 2.0:
+            return
+        self._last_analytics_sample = now
+        m = self.get_metrics()
+        network = self.get_network_state()
+        total = max(len(self.agents), 1)
+        busy = sum(1 for a in self.agents.values()
+                   if a.state not in ("IDLE", "FAILED", "OFFLINE"))
+        self.analytics_history.append({
+            "timestamp": now_iso(),
+            "ts": now,
+            "completed": m["completed_deliveries"],
+            "pending": m["pending_tasks"],
+            "avg_delivery_time": m["average_delivery_time"],
+            "distance": m["total_distance"],
+            "energy": m["total_energy"],
+            "avg_battery": m["average_battery"],
+            "utilization": round(busy / total * 100.0, 1),
+            "collisions": self.collision_events,
+            "deadlocks": self.deadlock_events,
+            "network_reliability": round(network["reliability"] * 100.0, 1),
+            "throughput": m["throughput"],
+        })
+
+    # ---------------- experiment comparison ----------------
+    def get_experiment_comparison(self) -> Dict[str, Any]:
+        db = SessionLocal()
+        try:
+            rows = db.query(Experiment).order_by(Experiment.id.desc()).limit(20).all()
+            history = [{
+                "experiment_id": r.experiment_id,
+                "mode": r.mode,
+                "status": r.status,
+                "completed_deliveries": r.completed_deliveries,
+                "avg_delivery_time": r.avg_delivery_time,
+                "total_distance": r.total_distance,
+                "energy_consumption": r.energy_consumption,
+                "collision_events": r.collision_events,
+                "deadlock_events": r.deadlock_events,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            } for r in rows]
+        finally:
+            db.close()
+        latest: Dict[str, Any] = {}
+        for row in history:
+            latest.setdefault(row["mode"], row)
+        live = self.get_metrics()
+        return {
+            "live": live,
+            "history": history,
+            "latest_by_mode": latest,
+            "same_conditions": {
+                "robots": len(self.agents),
+                "layout": "30x30 industrial warehouse",
+                "workload": sum(1 for t in self.tasks.values()),
+                "speed": self.speed_multiplier,
+            },
+        }
+
     # ---------------- experiment metrics ----------------
     def get_metrics(self) -> Dict[str, Any]:
         completed = [t for t in self.tasks.values() if t["status"] == "COMPLETED"]
@@ -1040,13 +1553,19 @@ class SimulationEngine:
                 "running": self.running,
                 "paused": self.paused,
                 "speed": self.speed_multiplier,
-                "robots": [a.to_dict() for a in self.agents.values()],
+                "robots": [self.agents[rid].to_dict() for rid in FLEET_IDS if rid in self.agents],
                 "tasks": list(self.tasks.values()),
                 "inventory": list(self.inventory.values()),
                 "charging_stations": self.charging_stations,
                 "zones": self.zones,
                 "reservations": self.reservation_table.snapshot(),
                 "metrics": self.get_metrics(),
+                "network": self.get_network_state(),
+                "scenario": self.get_scenario_state(),
+                "analytics": {
+                    "summary": self.get_analytics()["summary"],
+                    "history": list(self.analytics_history)[-120:],
+                },
                 "recent_events": list(self.recent_events),
                 "controller": {
                     "primary_healthy": self.primary_controller_healthy,
@@ -1077,11 +1596,23 @@ class SimulationEngine:
         if self.failure_injected_at and self.failure_detected_at is None:
             if any(a.state in ("FAILED", "OFFLINE") for a in self.agents.values()):
                 self.failure_detected_at = time.time()
+        # Time-based scenario actions (e.g. network restoration).
+        now = time.time()
+        due = [a for a in self._scheduled_actions if a["at"] <= now]
+        for action in due:
+            self._scheduled_actions.remove(action)
+            if action["action"] == "restore_network":
+                for agent in self.agents.values():
+                    if agent.communication_status == "offline":
+                        self.set_communication(agent.robot_id, "online")
+                if self.scenario:
+                    self._scenario_log("Network link restored; fleet communications re-established", "success")
         self._process_pending_tasks()
         self._update_robots()
         self._detect_deadlocks()
         for agent in self.agents.values():
             self._maybe_reroute(agent)
+        self._sample_analytics()
         # broadcast
         if self.broadcast_callback:
             try:
@@ -1129,6 +1660,24 @@ class SimulationEngine:
             self.recent_events.append(entry)
         except Exception:
             pass
+        # ---- real network accounting ----
+        if robot_id:
+            self.network_sent += 1
+            agent = self.agents.get(robot_id)
+            if agent is not None:
+                agent.messages_sent += 1
+                if agent.comm_mode == "lossy" and agent.messages_sent % 3 == 0:
+                    agent.messages_failed += 1
+                    self.network_failed += 1
+                elif agent.comm_mode == "delayed":
+                    agent.messages_delayed += 1
+                    self.network_delayed += 1
+                for other in self.agents.values():
+                    if other.robot_id == robot_id:
+                        continue
+                    if other.communication_status in ("online", "delayed", "lossy"):
+                        other.messages_received += 1
+                        self.network_received += 1
         db = SessionLocal()
         try:
             ev = EventLog(event_type=event_type, robot_id=robot_id, task_id=task_id,

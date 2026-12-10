@@ -443,6 +443,184 @@ def test_reset_clears_tasks_and_returns_fleet_to_staging():
         assert (agent.row, agent.col) in [(28, 4), (28, 11), (28, 18), (28, 25), (28, 7)]
 
 
+def test_robot_telemetry_fields_exposed():
+    eng = _fleet_engine("DECENTRALIZED")
+    task_id = _place_single_order(eng)
+    for _ in range(3):
+        eng._process_pending_tasks()
+    agent = next(a for a in eng.agents.values() if a.current_task_id == task_id)
+    d = agent.to_dict()
+    for key in ("actual_speed", "direction", "remaining_distance", "eta_seconds",
+                "activity", "state_since", "messages_sent", "messages_received",
+                "messages_failed", "messages_delayed", "latency_ms", "comm_mode"):
+        assert key in d
+    assert d["remaining_distance"] > 0
+    assert d["activity"]
+
+
+def test_network_modes_apply_and_restore():
+    eng = _fleet_engine("DECENTRALIZED")
+    assert eng.set_communication("AMR-01", "offline") is True
+    a = eng.agents["AMR-01"]
+    assert a.communication_status == "offline"
+    assert a.comm_mode == "offline"
+    assert a.state == "OFFLINE"
+    net = eng.get_network_state()
+    assert net["online"] == 4
+
+    assert eng.set_communication("AMR-01", "delayed") is True
+    assert eng.agents["AMR-01"].latency_ms > 0
+    assert eng.set_communication("AMR-01", "lossy") is True
+    assert eng.set_communication("AMR-01", "online") is True
+    assert eng.agents["AMR-01"].communication_status == "online"
+    assert eng.get_network_state()["online"] == 5
+
+
+def test_network_offline_requeues_active_task():
+    eng = _fleet_engine("DECENTRALIZED")
+    task_id = _place_single_order(eng)
+    for _ in range(3):
+        eng._process_pending_tasks()
+    robot_id = eng.tasks[task_id]["assigned_robot_id"]
+    eng.set_communication(robot_id, "offline")
+    assert eng.tasks[task_id]["status"] == "PENDING"
+    assert eng.tasks[task_id]["assigned_robot_id"] is None
+    assert eng.agents[robot_id].current_task_id is None
+
+
+def test_scenario_lifecycle_and_definitions():
+    eng = _fleet_engine("DECENTRALIZED")
+    state = eng.get_scenario_state()
+    assert len(state["definitions"]) == 12
+
+    state = eng.start_scenario("normal")
+    assert state["scenario"]["id"] == "normal"
+    assert state["scenario"]["status"] == "running"
+    assert state["events"]
+
+    assert eng.pause_scenario() is True
+    assert eng.get_scenario_state()["scenario"]["status"] == "paused"
+    assert eng.resume_scenario() is True
+    assert eng.get_scenario_state()["scenario"]["status"] == "running"
+    assert eng.stop_scenario() is True
+    assert eng.get_scenario_state()["scenario"]["status"] == "stopped"
+
+    with pytest.raises(KeyError):
+        eng.start_scenario("does-not-exist")
+
+
+def test_scenario_blocked_aisle_adds_dynamic_obstacle():
+    eng = _fleet_engine("DECENTRALIZED")
+    eng.start_scenario("blocked_aisle")
+    try:
+        assert eng.dynamic_obstacles
+    finally:
+        eng.stop()
+        eng.reset()
+    assert not eng.dynamic_obstacles
+
+
+def test_analytics_summary_shape_and_history():
+    eng = _fleet_engine("DECENTRALIZED")
+    _place_single_order(eng)
+    for _ in range(3):
+        eng._process_pending_tasks()
+    data = eng.get_analytics()
+    summary = data["summary"]
+    for key in ("total_requests", "completed_deliveries", "pending_deliveries",
+                "failed_deliveries", "robot_utilization", "network_reliability",
+                "rerouting_events", "collision_prevention_events",
+                "deadlock_recovery_events", "delivery_times", "network"):
+        assert key in summary
+    assert 0 <= summary["robot_utilization"] <= 100
+    assert 0 <= summary["network_reliability"] <= 100
+    assert len(data["robots"]) == 5
+    eng._sample_analytics()
+    assert len(eng.get_analytics()["history"]) >= 1
+
+
+def test_state_snapshot_includes_network_scenario_analytics():
+    eng = _fleet_engine("DECENTRALIZED")
+    _place_single_order(eng)
+    for _ in range(3):
+        eng._process_pending_tasks()
+    state = eng.get_state()
+    for key in ("network", "scenario", "analytics", "recent_events", "metrics"):
+        assert key in state
+    assert "agents" in state["network"]
+    assert "summary" in state["analytics"]
+    assert any(e["event_type"] == "BID_SUBMITTED" for e in state["recent_events"]) or \
+        any(e["event_type"] == "CENTRAL_DISPATCH" for e in state["recent_events"])
+
+
+def test_experiment_comparison_shape():
+    eng = _fleet_engine("CENTRALIZED")
+    data = eng.get_experiment_comparison()
+    for key in ("live", "history", "latest_by_mode", "same_conditions"):
+        assert key in data
+    assert data["same_conditions"]["robots"] == 5
+
+
+def test_engine_boots_with_full_canonical_fleet():
+    """Opening the app must expose all five robots before Start is pressed."""
+    from app.simulation.fleet import FLEET_IDS
+    eng = SimulationEngine(mode="DECENTRALIZED")
+    assert sorted(eng.agents) == sorted(FLEET_IDS)
+    assert len(eng.agents) == 5
+
+    state = eng.get_state()
+    ids = [r["robot_id"] for r in state["robots"]]
+    assert ids == FLEET_IDS
+
+    cells = [(r["row"], r["col"]) for r in state["robots"]]
+    assert len(set(cells)) == 5, f"robots share a spawn cell: {cells}"
+    for row, col in cells:
+        assert eng.grid.is_navigable_cell(row, col), f"spawn inside obstacle/restricted cell: {(row, col)}"
+
+    colors = {r["robot_id"]: r["color"] for r in state["robots"]}
+    assert colors["AMR-01"] == "#00d4ff"
+    assert colors["AMR-02"] == "#ff7a00"
+    assert colors["AMR-03"] == "#10b981"
+    assert colors["AMR-04"] == "#facc15"
+    assert colors["AMR-05"] == "#8b5cf6"
+
+
+def test_fleet_reload_and_reset_keep_five_unique_robots():
+    from app.simulation.fleet import FLEET_IDS
+    eng = SimulationEngine(mode="DECENTRALIZED")
+    # Simulate a robot that drifted into a rack cell / shared position.
+    eng.agents["AMR-01"].set_position(6, 4)   # inside RACK-A
+    eng.agents["AMR-02"].set_position(6, 4)   # same cell as AMR-01
+    eng.reset()
+    cells = [(a.row, a.col) for a in eng.agents.values()]
+    assert len(eng.agents) == 5
+    assert len(set(cells)) == 5
+    for cell in cells:
+        assert eng.grid.is_navigable_cell(*cell)
+
+    # start() reloads the registry; the canonical fleet must survive intact.
+    eng.start()
+    try:
+        assert sorted(eng.agents) == sorted(FLEET_IDS)
+        reloaded = [(a.row, a.col) for a in eng.agents.values()]
+        assert len(set(reloaded)) == 5
+    finally:
+        eng.stop()
+
+
+def test_scenario_keeps_all_five_agents_present():
+    eng = SimulationEngine(mode="DECENTRALIZED")
+    eng.start_scenario("deadlock")
+    try:
+        assert len(eng.agents) == 5
+        state = eng.get_state()
+        assert len(state["robots"]) == 5
+        assert len({(r["row"], r["col"]) for r in state["robots"]}) == 5
+    finally:
+        eng.stop_scenario()
+        eng.stop()
+
+
 if __name__ == "__main__":
     test_grid_dimensions()
     test_world_grid_conversion()

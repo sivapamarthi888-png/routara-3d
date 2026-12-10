@@ -73,6 +73,20 @@ class RobotAgent:
     tasks_completed: int = 0
     failures: int = 0
 
+    # Live movement telemetry
+    actual_speed: float = 0.0
+    direction: str = "—"
+    last_x: float = 0.0
+    last_z: float = 0.0
+
+    # Network telemetry (updated by the simulation bus)
+    messages_sent: int = 0
+    messages_received: int = 0
+    messages_failed: int = 0
+    messages_delayed: int = 0
+    latency_ms: float = 0.0
+    comm_mode: str = "online"
+
     # Timing
     state_entered_at: float = field(default_factory=time.time)
     activity_timeline: List[str] = field(default_factory=list)
@@ -105,9 +119,63 @@ class RobotAgent:
 
     # ---------------- position ----------------
     def set_position(self, row: int, col: int) -> None:
+        self.last_x, self.last_z = self.x, self.z
         self.row, self.col = row, col
         self.x, self.z = self.grid.grid_to_world(row, col)
         self.y = 0.0
+
+    def record_motion(self, dx: float, dz: float, dt: float) -> None:
+        """Track real direction/speed from the distance actually moved."""
+        dist = math.hypot(dx, dz)
+        if dist < 1e-6 or dt <= 0:
+            self.actual_speed = max(0.0, self.actual_speed - 2.0 * dt)
+            return
+        self.actual_speed = dist / dt
+        angle = math.degrees(math.atan2(dx, dz))
+        if -22.5 <= angle < 22.5:
+            self.direction = "N"
+        elif 22.5 <= angle < 67.5:
+            self.direction = "NE"
+        elif 67.5 <= angle < 112.5:
+            self.direction = "E"
+        elif 112.5 <= angle < 157.5:
+            self.direction = "SE"
+        elif angle >= 157.5 or angle < -157.5:
+            self.direction = "S"
+        elif -157.5 <= angle < -112.5:
+            self.direction = "SW"
+        elif -112.5 <= angle < -67.5:
+            self.direction = "W"
+        else:
+            self.direction = "NW"
+
+    def remaining_distance(self) -> float:
+        """Distance left along the current route in world metres."""
+        if not self.route or self.route_index >= len(self.route):
+            return 0.0
+        total = 0.0
+        px, pz = self.x, self.z
+        for wp in self.route[self.route_index:]:
+            total += math.hypot(wp.x - px, wp.z - pz)
+            px, pz = wp.x, wp.z
+        return total
+
+    def activity_text(self) -> str:
+        return {
+            "IDLE": "ROBOT IDLE — WAITING FOR TASK",
+            "BIDDING": "BIDDING — EVALUATING TASK",
+            "ASSIGNED": "ASSIGNED — PREPARING ROUTE",
+            "MOVING_TO_PICKUP": "MOVING TO PICKUP — EN ROUTE",
+            "PICKING": "PICKING — LOADING CARGO",
+            "MOVING_TO_DELIVERY": "MOVING TO DELIVERY — CARGO ONBOARD",
+            "DELIVERING": "DELIVERING — MOVING TOWARD DESTINATION",
+            "WAITING": "WAITING — ROUTE RESERVATION CONFLICT",
+            "REROUTING": "REROUTING — RECALCULATING PATH",
+            "CHARGING": "CHARGING — BATTERY RECOVERY",
+            "FAILED": "FAILED — AWAITING RECOVERY",
+            "OFFLINE": "OFFLINE — NO HEARTBEAT",
+        }.get(self.state, self.state)
+
 
     def world_position(self) -> Tuple[float, float, float]:
         return (self.x, self.y, self.z)
@@ -265,6 +333,18 @@ class RobotAgent:
             "total_energy_consumed": round(self.total_energy_consumed, 3),
             "tasks_completed": self.tasks_completed,
             "failures": self.failures,
+            "actual_speed": round(self.actual_speed, 3),
+            "direction": self.direction,
+            "remaining_distance": round(self.remaining_distance(), 3),
+            "eta_seconds": round(self.remaining_distance() / max(self.actual_speed, self.speed * self.grid.cell_size, 0.5), 1),
+            "activity": self.activity_text(),
+            "state_since": round(time.time() - self.state_entered_at, 1),
+            "messages_sent": self.messages_sent,
+            "messages_received": self.messages_received,
+            "messages_failed": self.messages_failed,
+            "messages_delayed": self.messages_delayed,
+            "latency_ms": round(self.latency_ms, 1),
+            "comm_mode": self.comm_mode,
             "route": [{"row": w.row, "col": w.col, "x": w.x, "z": w.z, "t": w.time_step} for w in self.route],
             "route_index": self.route_index,
             "activity_timeline": list(self.activity_timeline),

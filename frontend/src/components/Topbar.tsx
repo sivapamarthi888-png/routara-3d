@@ -2,6 +2,7 @@ import { useLocation } from "react-router-dom"
 import { useSimStore } from "@/store/simulation"
 import { Server, Database, HelpCircle, Maximize2, Menu as MenuIcon, Pause, Play, Rocket } from "lucide-react"
 import { connectWebSocket, simStart, simPause, simResume, simSpeed as apiSetSpeed } from "@/services/api"
+import NotificationCenter from "@/components/NotificationCenter"
 
 export default function Topbar({ pages, active }: { pages: any[]; active: string }) {
   const {
@@ -85,6 +86,7 @@ export default function Topbar({ pages, active }: { pages: any[]; active: string
         >
           <Maximize2 size={18} />
         </button>
+        <NotificationCenter />
       </div>
     </header>
   )

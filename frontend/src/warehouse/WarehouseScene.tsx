@@ -11,13 +11,16 @@
  */
 
 import * as THREE from "three"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import {
+  Component, memo, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+} from "react"
 import { Canvas, useFrame, useThree } from "@react-three/fiber"
 import { Html, Line, OrbitControls } from "@react-three/drei"
 import { useSimStore } from "@/store/simulation"
 import type { Robot } from "@/types"
 import { listLocations, validateDestination } from "@/services/api"
 import { CAMERA_EVENT } from "@/warehouse/camera"
+import { FLEET_IDS, robotColor, robotStatusColor } from "@/lib/robotVisuals"
 
 // ---------- Grid / world conversion (must match backend app/simulation/grid.py) ----------
 export const GRID_ROWS = 30
@@ -133,6 +136,11 @@ function makeWoodTexture(): HTMLCanvasElement {
   return c
 }
 
+// These textures/materials are intentionally created once at module scope and
+// shared by every warehouse mount. They must NOT be disposed when the route
+// unmounts: the singleton stays valid and reopening the warehouse reuses it
+// without leaking a new GPU copy per navigation. (Per-scene JSX geometries and
+// label sprites are disposed automatically by R3F / their own effects.)
 const texConcrete = new THREE.CanvasTexture(makeConcreteTexture())
 texConcrete.wrapS = texConcrete.wrapT = THREE.RepeatWrapping
 texConcrete.repeat.set(10, 10)
@@ -548,24 +556,31 @@ function LabelSprite({ text, color, position, height = 0.62 }: { text: string; c
   const { tex, aspect } = useMemo(() => makeLabelTexture(text, color), [text, color])
   useEffect(() => () => tex.dispose(), [tex])
   return (
-    <sprite position={position} scale={[height * aspect, height, 1]} raycast={() => null}>
-      <spriteMaterial map={tex} transparent depthWrite={false} toneMapped={false} />
+    <sprite position={position} scale={[height * aspect, height, 1]} renderOrder={20} raycast={() => null}>
+      <spriteMaterial map={tex} transparent depthWrite={false} depthTest={false} toneMapped={false} />
     </sprite>
   )
 }
 
 // ---------- Robots ----------
-function stateColor(robot: Robot): string {
-  if (robot.state === "FAILED" || robot.state === "OFFLINE") return "#ef4444"
-  if (robot.state === "IDLE") return "#10b981"
-  if (robot.state === "WAITING") return "#f59e0b"
-  if (robot.state === "CHARGING") return "#a855f7"
-  return robot.color || "#00d4ff"
-}
-
-function RobotModel({ robot, selected, showLabels }: { robot: Robot; selected: boolean; showLabels: boolean }) {
+function RobotModel({
+  robot,
+  selected,
+  showLabels,
+  onSelect,
+}: {
+  robot: Robot
+  selected: boolean
+  showLabels: boolean
+  onSelect: (id: string) => void
+}) {
   const group = useRef<THREE.Group>(null)
   const target = useRef(new THREE.Vector3(robot.x, 0, robot.z))
+  // Only the first spawn position is passed to the scene graph. Subsequent
+  // positions are interpolated inside useFrame, so React never re-applies a
+  // position prop on every telemetry tick (which caused visible stutter and
+  // needless reconciler work).
+  const spawn = useRef<[number, number, number]>([robot.x, 0, robot.z])
   const ledMat = useRef<THREE.MeshStandardMaterial>(null)
   const ringRef = useRef<THREE.Mesh>(null)
 
@@ -604,11 +619,30 @@ function RobotModel({ robot, selected, showLabels }: { robot: Robot; selected: b
     if (ringRef.current) ringRef.current.rotation.z = state.clock.elapsedTime * 0.8
   })
 
-  const accent = new THREE.Color(stateColor(robot))
+  const accent = new THREE.Color(robotColor(robot))
+  const status = new THREE.Color(robotStatusColor(robot.state))
   const failed = robot.state === "FAILED" || robot.state === "OFFLINE"
 
   return (
-    <group ref={group} position={[robot.x, 0, robot.z]}>
+    <group ref={group} position={spawn.current}>
+      {/* Invisible hit area tracks the rendered (interpolated) robot, so any AMR
+          can be selected reliably even while the fleet is moving. */}
+      <mesh
+        position={[0, 0.95, 0]}
+        onClick={(e) => {
+          e.stopPropagation()
+          onSelect(robot.robot_id)
+        }}
+        onPointerOver={(e) => {
+          e.stopPropagation()
+          document.body.style.cursor = "pointer"
+        }}
+        onPointerOut={() => (document.body.style.cursor = "auto")}
+      >
+        <boxGeometry args={[2.3, 2.0, 1.7]} />
+        <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+      </mesh>
+
       {selected && (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
           <ringGeometry args={[1.15, 1.42, 48]} />
@@ -651,13 +685,13 @@ function RobotModel({ robot, selected, showLabels }: { robot: Robot; selected: b
       </mesh>
       <mesh ref={ringRef} position={[0, 1.26, -0.08]} rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[0.12, 0.3, 32]} />
-        <meshBasicMaterial color={accent} transparent opacity={0.9} side={THREE.DoubleSide} />
+        <meshBasicMaterial color={status} transparent opacity={0.9} side={THREE.DoubleSide} />
       </mesh>
 
-      {/* Status LED bar */}
+      {/* Status LED bar (status colour, separate from identity colour) */}
       <mesh position={[0, 0.7, 0.53]}>
         <boxGeometry args={[0.6, 0.09, 0.05]} />
-        <meshStandardMaterial ref={ledMat} color={accent} emissive={accent} emissiveIntensity={2.2} toneMapped={false} />
+        <meshStandardMaterial ref={ledMat} color={status} emissive={status} emissiveIntensity={2.2} toneMapped={false} />
       </mesh>
 
       {/* Headlights */}
@@ -684,7 +718,7 @@ function RobotModel({ robot, selected, showLabels }: { robot: Robot; selected: b
 
       {showLabels && (
         <LabelSprite
-          text={`${robot.robot_id}${robot.current_task_id ? " \u00b7 BUSY" : ""}`}
+          text={`${robot.robot_id} · ${robot.state}`}
           color={`#${accent.getHexString()}`}
           position={[0, 1.85, 0]}
           height={0.5}
@@ -695,14 +729,22 @@ function RobotModel({ robot, selected, showLabels }: { robot: Robot; selected: b
 }
 
 function RobotPath({ robot, showPaths }: { robot: Robot; showPaths: boolean }) {
+  // The backend sends a fresh `route` array on every snapshot even when the
+  // path is unchanged. Key the geometry on the actual cells so a Line is not
+  // rebuilt (and old buffers garbage-collected) on every 10 Hz update.
+  const routeKey = useMemo(
+    () => (robot.route || []).map((wp) => `${wp.row}:${wp.col}`).join("|"),
+    [robot.route]
+  )
   const points = useMemo(() => {
     if (!robot.route || robot.route.length < 2) return null
     const pts = robot.route.map((wp) => [wp.x, 0.045, wp.z] as [number, number, number])
     return pts
-  }, [robot.route])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeKey])
 
   if (!points) return null
-  const color = robot.state === "FAILED" || robot.state === "OFFLINE" ? "#ef4444" : robot.color || "#00d4ff"
+  const color = robot.state === "FAILED" || robot.state === "OFFLINE" ? "#ef4444" : robotColor(robot)
 
   return (
     <Line
@@ -837,8 +879,11 @@ function WarehouseDetails() {
 // Drag and scroll both orbit a full 360°; the on-screen buttons drive the same
 // rig so the view can never get stuck in a front-only angle. Ctrl/⌘ + scroll
 // dollies in/out.
-function FrameLimiter({ active }: { active: boolean }) {
-  const advance = useThree((s) => s.advance)
+// The scene runs in R3F's demand mode. A single scheduler invalidates at ~30 fps
+// while the tab is visible. This replaces the old manual `advance()` loop, which
+// could conflict with R3F's own invalidation and leave the canvas frozen.
+function RenderScheduler({ active }: { active: boolean }) {
+  const invalidate = useThree((s) => s.invalidate)
 
   useEffect(() => {
     if (!active) return
@@ -850,22 +895,51 @@ function FrameLimiter({ active }: { active: boolean }) {
       // rest of the browser (other tabs stay responsive).
       if (t - last < 33) return
       last = t
-      advance(t / 1000)
+      invalidate()
     }
+    invalidate()
     raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
-  }, [active, advance])
+  }, [active, invalidate])
 
   return null
 }
 
-function CameraRig() {
+/** Development-only FPS probe. It never renders in production builds. */
+function FpsProbe({ enabled, onSample }: { enabled: boolean; onSample: (fps: number) => void }) {
+  const frames = useRef(0)
+  const elapsed = useRef(0)
+  useFrame((_, delta) => {
+    if (!enabled) return
+    frames.current += 1
+    elapsed.current += delta
+    if (elapsed.current >= 0.75) {
+      onSample(Math.round(frames.current / elapsed.current))
+      frames.current = 0
+      elapsed.current = 0
+    }
+  })
+  return null
+}
+
+function CameraRig({ robots, selectedRobotId }: { robots: Robot[]; selectedRobotId: string | null }) {
   const { camera, gl, controls } = useThree()
   const auto = useRef(false)
+  const mode = useRef<"free" | "cinematic" | "isometric" | "top" | "follow">("free")
+  const desiredPos = useRef<THREE.Vector3 | null>(null)
+  const desiredTarget = useRef<THREE.Vector3 | null>(null)
+  const followOffset = useRef<THREE.Vector3 | null>(null)
+  // Live props are kept in refs so the global camera-command listener is
+  // registered exactly once instead of being torn down on every telemetry tick.
+  const robotsRef = useRef(robots)
+  const selectedRef = useRef(selectedRobotId)
+  robotsRef.current = robots
+  selectedRef.current = selectedRobotId
+
+  const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
 
   const orbit = useCallback(
     (dTheta: number, dPhi: number, zoomFactor = 1) => {
-      const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
       const target = anyControls?.target ? anyControls.target.clone() : new THREE.Vector3(0, 1, 10)
       const offset = camera.position.clone().sub(target)
       const sph = new THREE.Spherical().setFromVector3(offset)
@@ -877,13 +951,20 @@ function CameraRig() {
       camera.lookAt(target)
       anyControls?.update?.()
     },
-    [camera, controls]
+    [camera, anyControls]
   )
+
+  const glideTo = useCallback((position: THREE.Vector3, target: THREE.Vector3) => {
+    desiredPos.current = position
+    desiredTarget.current = target
+    transitioning.current = true
+  }, [])
 
   useEffect(() => {
     const el = gl.domElement
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      mode.current = "free"
       if (e.ctrlKey || e.metaKey) {
         orbit(0, 0, 1 + Math.sign(e.deltaY) * 0.12)
       } else {
@@ -894,55 +975,107 @@ function CameraRig() {
     return () => el.removeEventListener("wheel", onWheel)
   }, [gl, orbit])
 
+  const transitioning = useRef(false)
+
   useEffect(() => {
     const onCommand = (event: Event) => {
       const action = (event as CustomEvent<{ action: string }>).detail?.action
       if (!action) return
-      if (action === "left") orbit(-0.42, 0)
-      else if (action === "right") orbit(0.42, 0)
-      else if (action === "up") orbit(0, -0.16)
-      else if (action === "down") orbit(0, 0.16)
-      else if (action === "zoomIn") orbit(0, 0, 0.85)
-      else if (action === "zoomOut") orbit(0, 0, 1.18)
-      else if (action === "auto") auto.current = !auto.current
-      else if (action === "reset") {
+      if (["left", "right", "up", "down", "zoomIn", "zoomOut"].includes(action)) {
+        mode.current = "free"
+        transitioning.current = false
+        if (action === "left") orbit(-0.42, 0)
+        else if (action === "right") orbit(0.42, 0)
+        else if (action === "up") orbit(0, -0.16)
+        else if (action === "down") orbit(0, 0.16)
+        else if (action === "zoomIn") orbit(0, 0, 0.85)
+        else if (action === "zoomOut") orbit(0, 0, 1.18)
+        return
+      }
+      if (action === "auto") {
+        auto.current = !auto.current
+        return
+      }
+      if (action === "cinematic") {
+        auto.current = true
+        mode.current = "cinematic"
+        glideTo(new THREE.Vector3(34, 28, 46), new THREE.Vector3(0, 1, 10))
+      } else if (action === "isometric") {
         auto.current = false
-        const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
-        anyControls?.target?.set(0, 1, 10)
-        camera.position.set(24, 26, 52)
-        camera.lookAt(0, 1, 10)
-        anyControls?.update?.()
+        mode.current = "isometric"
+        glideTo(new THREE.Vector3(44, 44, 44), new THREE.Vector3(0, 1, 10))
+      } else if (action === "top") {
+        auto.current = false
+        mode.current = "top"
+        glideTo(new THREE.Vector3(0, 88, 10.01), new THREE.Vector3(0, 0, 10))
+      } else if (action === "follow") {
+        auto.current = false
+        mode.current = "follow"
+        transitioning.current = false
+        const robot = robotsRef.current.find((r) => r.robot_id === selectedRef.current) || robotsRef.current[0]
+        if (robot && anyControls?.target) {
+          const target = new THREE.Vector3(robot.x, 0.8, robot.z)
+          const offset = camera.position.clone().sub(anyControls.target)
+          offset.setLength(20)
+          followOffset.current = offset
+          anyControls.target.copy(target)
+        }
+      } else if (action === "free") {
+        auto.current = false
+        mode.current = "free"
+        transitioning.current = false
+      } else if (action === "reset") {
+        auto.current = false
+        mode.current = "free"
+        transitioning.current = false
+        glideTo(new THREE.Vector3(24, 26, 52), new THREE.Vector3(0, 1, 10))
       }
     }
     window.addEventListener(CAMERA_EVENT, onCommand)
     return () => window.removeEventListener(CAMERA_EVENT, onCommand)
-  }, [camera, controls, orbit])
+  }, [camera, anyControls, orbit, glideTo])
 
   useFrame((_, delta) => {
-    if (auto.current) orbit(delta * 0.55, 0)
+    const dt = Math.min(delta, 0.1)
+    if (mode.current === "follow") {
+      const robot = robotsRef.current.find((r) => r.robot_id === selectedRef.current) || robotsRef.current[0]
+      if (robot && anyControls?.target) {
+        const target = new THREE.Vector3(robot.x, 0.8, robot.z)
+        anyControls.target.lerp(target, Math.min(1, dt * 3.5))
+        const baseOffset = followOffset.current ||
+          camera.position.clone().sub(anyControls.target).setLength(20)
+        const desired = anyControls.target.clone().add(baseOffset)
+        camera.position.lerp(desired, Math.min(1, dt * 3.0))
+        camera.lookAt(anyControls.target)
+        anyControls.update?.()
+      }
+      return
+    }
+    if (transitioning.current && desiredPos.current && desiredTarget.current && anyControls?.target) {
+      camera.position.lerp(desiredPos.current, Math.min(1, dt * 2.8))
+      anyControls.target.lerp(desiredTarget.current, Math.min(1, dt * 2.8))
+      camera.lookAt(anyControls.target)
+      anyControls.update?.()
+      if (camera.position.distanceTo(desiredPos.current) < 0.25 &&
+          anyControls.target.distanceTo(desiredTarget.current) < 0.25) {
+        transitioning.current = false
+      }
+    }
+    if (auto.current) orbit(dt * 0.55, 0)
   })
 
   return null
 }
 
 // ---------- Scene ----------
-function Scene({
-  robots,
-  showPaths,
-  showLabels,
-  selectedRobot,
-  setSelectedRobot,
+// Static warehouse geometry (floor, walls, racks, props, lighting) never changes
+// while robots move. Memoising it keeps each telemetry snapshot from re-reconciling
+// thousands of meshes, which was the main source of frame drops during simulation.
+const StaticEnvironment = memo(function StaticEnvironment({
   zones,
-  dest,
   onFloorClick,
 }: {
-  robots: Robot[]
-  showPaths: boolean
-  showLabels: boolean
-  selectedRobot: string | null
-  setSelectedRobot: (id: string | null) => void
   zones: Zone[]
-  dest: Dest | null
   onFloorClick: (point: THREE.Vector3) => void
 }) {
   return (
@@ -976,6 +1109,32 @@ function Scene({
       <WarehouseDetails />
       <RackBlocks />
       <CeilingAndLights />
+    </>
+  )
+})
+
+function Scene({
+  robots,
+  showPaths,
+  showLabels,
+  selectedRobot,
+  setSelectedRobot,
+  zones,
+  dest,
+  onFloorClick,
+}: {
+  robots: Robot[]
+  showPaths: boolean
+  showLabels: boolean
+  selectedRobot: string | null
+  setSelectedRobot: (id: string | null) => void
+  zones: Zone[]
+  dest: Dest | null
+  onFloorClick: (point: THREE.Vector3) => void
+}) {
+  return (
+    <>
+      <StaticEnvironment zones={zones} onFloorClick={onFloorClick} />
 
       {robots.map((r) => (
         <RobotPath key={`path-${r.robot_id}`} robot={r} showPaths={showPaths} />
@@ -986,34 +1145,168 @@ function Scene({
           robot={r}
           selected={selectedRobot === r.robot_id}
           showLabels={showLabels}
+          onSelect={(id) => setSelectedRobot(selectedRobot === id ? null : id)}
         />
       ))}
 
       {dest && <DestinationMarker dest={dest} />}
-
-      {/* Click-to-select hit area (invisible plane slightly above the floor) */}
-      {robots.map((r) => (
-        <mesh
-          key={`hit-${r.robot_id}`}
-          position={[r.x, 0.85, r.z]}
-          onClick={(e) => {
-            e.stopPropagation()
-            setSelectedRobot(selectedRobot === r.robot_id ? null : r.robot_id)
-          }}
-        >
-          <boxGeometry args={[2.2, 1.9, 1.6]} />
-          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-        </mesh>
-      ))}
     </>
   )
 }
 
-export default function InteractiveWarehouse() {
-  const { robots, showPaths, showLabels, selectedRobot, setSelectedRobot } = useSimStore()
+// ---------- WebGL safety / diagnostics ----------
+function supportsWebGL(): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    const canvas = document.createElement("canvas")
+    const gl = canvas.getContext("webgl2") || canvas.getContext("webgl")
+    if (!gl) return false
+    // Release the probe context immediately so we do not count against the
+    // browser's (small) live-context budget before the real canvas starts.
+    const lose = (gl as WebGLRenderingContext).getExtension("WEBGL_lose_context")
+    lose?.loseContext()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function SceneFallback({ title, detail, onRetry }: { title: string; detail: string; onRetry?: () => void }) {
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-graphite px-6 text-center text-slate-300">
+      <div className="text-sm font-semibold text-rose-400">{title}</div>
+      <p className="max-w-md text-xs leading-relaxed text-slate-400">{detail}</p>
+      {onRetry && (
+        <button
+          onClick={onRetry}
+          className="rounded border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/20"
+        >
+          Reload 3D scene
+        </button>
+      )}
+    </div>
+  )
+}
+
+class SceneErrorBoundary extends Component<
+  { children: ReactNode; onError: (message: string) => void },
+  { failed: boolean }
+> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  componentDidCatch(error: Error) {
+    // Keep the rest of the dashboard alive: the failure is contained to the
+    // canvas subtree instead of unmounting the whole app.
+    this.props.onError(error?.message || "Unknown 3D rendering error")
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
+/** Marks the canvas as ready after the first real frame has been drawn. */
+function FirstFrameProbe({ onReady }: { onReady: () => void }) {
+  const done = useRef(false)
+  useFrame(() => {
+    if (done.current) return
+    done.current = true
+    onReady()
+  })
+  return null
+}
+
+export interface RobotDiagnostic {
+  robot_id: string
+  /** `ready` = procedural model mounted and driven by backend telemetry. */
+  model: "ready" | "missing"
+  /** True when the robot's world position is inside the camera frustum. */
+  visible: boolean
+  x: number
+  z: number
+  row: number
+  col: number
+  state: string
+}
+
+/**
+ * Samples which canonical robots are currently rendered and on-screen. This is
+ * a diagnostic only — it never creates robots that the backend did not send.
+ */
+function RobotVisibilityProbe({
+  robots,
+  onSample,
+}: {
+  robots: Robot[]
+  onSample: (rows: RobotDiagnostic[]) => void
+}) {
+  const camera = useThree((s) => s.camera)
+  const elapsed = useRef(0)
+  const frustum = useMemo(() => new THREE.Frustum(), [])
+  const matrix = useMemo(() => new THREE.Matrix4(), [])
+  const point = useMemo(() => new THREE.Vector3(), [])
+
+  useFrame((_, delta) => {
+    elapsed.current += delta
+    if (elapsed.current < 0.5) return
+    elapsed.current = 0
+    camera.updateMatrixWorld()
+    matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+    frustum.setFromProjectionMatrix(matrix)
+    const byId = new Map(robots.map((r) => [r.robot_id, r]))
+    const rows: RobotDiagnostic[] = FLEET_IDS.map((id) => {
+      const robot = byId.get(id)
+      if (!robot) {
+        return { robot_id: id, model: "missing", visible: false, x: NaN, z: NaN, row: -1, col: -1, state: "MISSING" }
+      }
+      point.set(robot.x, 0.9, robot.z)
+      return {
+        robot_id: id,
+        model: "ready",
+        visible: frustum.containsPoint(point),
+        x: robot.x,
+        z: robot.z,
+        row: robot.row,
+        col: robot.col,
+        state: robot.state,
+      }
+    })
+    onSample(rows)
+  })
+  return null
+}
+
+export default function InteractiveWarehouse({
+  onDiagnostics,
+}: {
+  onDiagnostics?: (rows: RobotDiagnostic[]) => void
+} = {}) {
+  // Narrow selectors: the canvas must not re-render when unrelated store slices
+  // (logs, stats, sidebar, connection state) change.
+  const robots = useSimStore((s) => s.robots)
+  const showPaths = useSimStore((s) => s.showPaths)
+  const showLabels = useSimStore((s) => s.showLabels)
+  const selectedRobot = useSimStore((s) => s.selectedRobot)
+  const setSelectedRobot = useSimStore((s) => s.setSelectedRobot)
   const [zones, setZones] = useState<Zone[]>([])
   const [dest, setDest] = useState<Dest | null>(null)
   const [visible, setVisible] = useState(() => typeof document === "undefined" || !document.hidden)
+  const [webglOk] = useState(supportsWebGL)
+  const [ready, setReady] = useState(false)
+  const [fatal, setFatal] = useState<string | null>(null)
+  const [sceneKey, setSceneKey] = useState(0)
+  const [fps, setFps] = useState<number | null>(null)
+  const devMode = import.meta.env.DEV
+
+  const retryScene = useCallback(() => {
+    setFatal(null)
+    setReady(false)
+    setSceneKey((k) => k + 1)
+  }, [])
 
   useEffect(() => {
     const onVisibility = () => setVisible(!document.hidden)
@@ -1082,46 +1375,86 @@ export default function InteractiveWarehouse() {
     [zones]
   )
 
+  if (!webglOk || fatal) {
+    return (
+      <SceneFallback
+        title={webglOk ? "3D view stopped" : "WebGL is not available"}
+        detail={
+          webglOk
+            ? `${fatal} The simulation keeps running in the backend; you can retry the 3D view or use the dashboard pages.`
+            : "Your browser or graphics driver could not create a WebGL context. Enable hardware acceleration / WebGL, or use a recent Chrome, Edge or Firefox build. The rest of the dashboard remains usable."
+        }
+        onRetry={webglOk ? retryScene : undefined}
+      />
+    )
+  }
+
   return (
-    <Canvas
-      shadows
-      frameloop="never"
-      dpr={[1, 1.35]}
-      performance={{ min: 0.5 }}
-      camera={{ position: [24, 26, 52], fov: 52, near: 0.1, far: 360 }}
-      gl={{ antialias: true, powerPreference: "high-performance" }}
-      onCreated={({ gl }) => {
-        gl.toneMapping = THREE.ACESFilmicToneMapping
-        gl.toneMappingExposure = 1.05
-        gl.shadowMap.type = THREE.PCFSoftShadowMap
-      }}
-    >
-      <OrbitControls
-        makeDefault
-        target={[0, 1, 10]}
-        enablePan
-        enableZoom={false}
-        enableRotate
-        rotateSpeed={0.8}
-        minDistance={14}
-        maxDistance={130}
-        maxPolarAngle={1.5}
-        minPolarAngle={0.12}
-        dampingFactor={0.08}
-        enableDamping
-      />
-      <FrameLimiter active={visible} />
-      <CameraRig />
-      <Scene
-        robots={robots}
-        showPaths={showPaths}
-        showLabels={showLabels}
-        selectedRobot={selectedRobot}
-        setSelectedRobot={setSelectedRobot}
-        zones={zones}
-        dest={dest}
-        onFloorClick={onFloorClick}
-      />
-    </Canvas>
+    <div className="relative h-full w-full">
+      <SceneErrorBoundary key={sceneKey} onError={(message) => setFatal(message)}>
+        <Canvas
+          key={sceneKey}
+          shadows
+          frameloop="demand"
+          dpr={[1, 1.35]}
+          performance={{ min: 0.5 }}
+          camera={{ position: [24, 26, 52], fov: 52, near: 0.1, far: 360 }}
+          gl={{ antialias: true, powerPreference: "high-performance" }}
+          onCreated={({ gl }) => {
+            gl.toneMapping = THREE.ACESFilmicToneMapping
+            gl.toneMappingExposure = 1.05
+            gl.shadowMap.type = THREE.PCFSoftShadowMap
+            gl.domElement.addEventListener("webglcontextlost", (event) => {
+              // Do not let the browser silently freeze on a dead drawing buffer.
+              event.preventDefault()
+              setFatal("The WebGL context was lost.")
+            }, false)
+          }}
+        >
+          <OrbitControls
+            makeDefault
+            target={[0, 1, 10]}
+            enablePan
+            enableZoom={false}
+            enableRotate
+            rotateSpeed={0.8}
+            minDistance={14}
+            maxDistance={130}
+            maxPolarAngle={1.5}
+            minPolarAngle={0.12}
+            dampingFactor={0.08}
+            enableDamping
+          />
+          <RenderScheduler active={visible} />
+          <FirstFrameProbe onReady={() => setReady(true)} />
+          {onDiagnostics && <RobotVisibilityProbe robots={robots} onSample={onDiagnostics} />}
+          {devMode && <FpsProbe enabled={visible} onSample={setFps} />}
+          <CameraRig robots={robots} selectedRobotId={selectedRobot} />
+          <Scene
+            robots={robots}
+            showPaths={showPaths}
+            showLabels={showLabels}
+            selectedRobot={selectedRobot}
+            setSelectedRobot={setSelectedRobot}
+            zones={zones}
+            dest={dest}
+            onFloorClick={onFloorClick}
+          />
+        </Canvas>
+      </SceneErrorBoundary>
+
+      {!ready && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-graphite/80 backdrop-blur-sm">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-cyan-400/30 border-t-cyan-400" />
+          <div className="text-xs font-medium tracking-wide text-slate-300">Initializing 3D warehouse…</div>
+        </div>
+      )}
+
+      {devMode && fps !== null && (
+        <div className="pointer-events-none absolute left-3 top-3 z-30 rounded bg-black/60 px-2 py-1 font-mono text-[10px] text-emerald-300">
+          {fps} fps
+        </div>
+      )}
+    </div>
   )
 }

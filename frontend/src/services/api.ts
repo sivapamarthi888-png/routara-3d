@@ -6,43 +6,13 @@ const WS_URL = import.meta.env.VITE_WS_URL || "ws://127.0.0.1:8000/ws"
 
 let ws: WebSocket | null = null
 let wsReconnectTimer: any = null
+let wsPingTimer: any = null
+let wsPongTimer: any = null
 let wsListeners: Array<(msg: any) => void> = []
 
-export function connectWebSocket(): void {
-  if (ws && ws.readyState === WebSocket.OPEN) return
-  try {
-    ws = new WebSocket(WS_URL)
-    ws.binaryType = "arraybuffer"
-    ws.onopen = () => {
-      useSimStore.getState().setConnected(true)
-      wsReconnectTimer = null
-    }
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data)
-        wsListeners.forEach((fn) => fn(data))
-        if (data.type === "simulation_state" && data.payload) {
-          useSimStore.getState().setState(data.payload)
-        }
-        if (data.type === "pong") {
-          // heartbeat ack
-        }
-      } catch (e) {
-        console.warn("WS parse error", e)
-      }
-    }
-    ws.onclose = () => {
-      useSimStore.getState().setConnected(false)
-      ws = null
-      scheduleReconnect()
-    }
-    ws.onerror = () => {
-      useSimStore.getState().setConnected(false)
-    }
-  } catch (e) {
-    useSimStore.getState().setConnected(false)
-    scheduleReconnect()
-  }
+function clearSocketTimers(): void {
+  if (wsPingTimer) { clearInterval(wsPingTimer); wsPingTimer = null }
+  if (wsPongTimer) { clearTimeout(wsPongTimer); wsPongTimer = null }
 }
 
 function scheduleReconnect(): void {
@@ -51,6 +21,84 @@ function scheduleReconnect(): void {
     wsReconnectTimer = null
     connectWebSocket()
   }, 3000)
+}
+
+export function connectWebSocket(): void {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
+  let socket: WebSocket
+  try {
+    socket = new WebSocket(WS_URL)
+  } catch {
+    useSimStore.getState().setConnected(false)
+    scheduleReconnect()
+    return
+  }
+  ws = socket
+  socket.binaryType = "arraybuffer"
+
+  const isCurrent = () => ws === socket
+
+  socket.onopen = () => {
+    if (!isCurrent()) return
+    useSimStore.getState().setConnected(true)
+    if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null }
+    // Application-level heartbeat: a quick tunnel can silently drop an idle
+    // socket. Ping every 20 s and force a reconnect when the pong is missing.
+    clearSocketTimers()
+    const sendPing = () => {
+      if (!isCurrent() || socket.readyState !== WebSocket.OPEN) return
+      try { socket.send(JSON.stringify({ type: "ping" })) } catch { /* ignore */ }
+      if (wsPongTimer) clearTimeout(wsPongTimer)
+      wsPongTimer = setTimeout(() => {
+        if (isCurrent()) {
+          try { socket.close() } catch { /* ignore */ }
+        }
+      }, 10000)
+    }
+    sendPing()
+    wsPingTimer = setInterval(sendPing, 20000)
+  }
+
+  socket.onmessage = (event) => {
+    if (!isCurrent()) return
+    try {
+      const data = JSON.parse(event.data)
+      if (data.type === "pong") {
+        if (wsPongTimer) { clearTimeout(wsPongTimer); wsPongTimer = null }
+        return
+      }
+      wsListeners.forEach((fn) => fn(data))
+      if (data.type === "simulation_state" && data.payload) {
+        useSimStore.getState().setState(data.payload)
+      }
+    } catch (e) {
+      console.warn("WS parse error", e)
+    }
+  }
+
+  socket.onclose = () => {
+    if (!isCurrent()) return
+    clearSocketTimers()
+    useSimStore.getState().setConnected(false)
+    ws = null
+    scheduleReconnect()
+  }
+
+  socket.onerror = () => {
+    if (!isCurrent()) return
+    useSimStore.getState().setConnected(false)
+    // Let onclose drive reconnect; force it if the socket never closes.
+    try { socket.close() } catch { /* ignore */ }
+  }
+}
+
+// The quick tunnel can drop while the tab is in the background; reconnect as
+// soon as the operator returns instead of waiting for the next timer tick.
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => connectWebSocket())
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") connectWebSocket()
+  })
 }
 
 export function disconnectWebSocket(): void {
@@ -136,6 +184,25 @@ export const completeExperiment = (id: string) => request(`/api/experiments/${id
 // ---------- Logs / dashboard ----------
 export const getLogs = (limit = 200) => request(`/api/logs?limit=${limit}`)
 export const getDashboardStats = () => request("/api/dashboard/stats")
+
+// ---------- Network monitoring ----------
+export const getNetwork = () => request("/api/network")
+export const setNetworkMode = (robotId: string, mode: string) =>
+  request(`/api/network/${robotId}/${mode}`, { method: "POST" })
+
+// ---------- Scenarios ----------
+export const getScenario = () => request("/api/scenarios")
+export const startScenario = (id: string) => request(`/api/scenarios/${id}/start`, { method: "POST" })
+export const pauseScenario = (id: string) => request(`/api/scenarios/${id}/pause`, { method: "POST" })
+export const resumeScenario = (id: string) => request(`/api/scenarios/${id}/resume`, { method: "POST" })
+export const stopScenario = (id: string) => request(`/api/scenarios/${id}/stop`, { method: "POST" })
+export const resetScenario = (id: string) => request(`/api/scenarios/${id}/reset`, { method: "POST" })
+
+// ---------- Analytics / experiments ----------
+export const getAnalytics = () => request("/api/analytics")
+export const getExperimentComparison = () => request("/api/experiments/comparison")
+export const analyticsExportUrl = (format: "csv" | "json") =>
+  `${API_BASE}/api/analytics/export?format=${format}`
 
 // ---------- Health ----------
 export const health = () => request("/health")
