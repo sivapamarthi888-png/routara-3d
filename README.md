@@ -246,37 +246,39 @@ Both experiments share identical initial conditions (5 robots, 5 tasks, same war
 
 ## ðŸš€ Deployment
 
-### Live right now
+### Live
 
 | Part | URL |
 |------|-----|
 | Frontend (Vercel, public) | https://routara-3d.vercel.app |
-| Backend (FastAPI + WebSocket) | `https://niagara-random-administration-trainers.trycloudflare.com` (temporary Cloudflare tunnel to this machine) |
+| Backend (FastAPI + WebSocket) | Configured through Vercel env vars; deploy to Render (Â§1) for a permanent URL |
 | Source | https://github.com/sivapamarthi888-png/routara-3d |
 
-> **Tunnel caveat:** the backend URL above is a `trycloudflare` quick tunnel bound to the
-> host machine. It stays up only while that machine is online and `cloudflared` is
-> running, and the hostname changes if the tunnel restarts. To revive the public demo
-> after a restart:
+> **Important:** the frontend only falls back to `http://127.0.0.1:8000` for local
+> development. A production build **must** set `VITE_API_BASE` and `VITE_WS_URL`;
+> otherwise every visitor's browser tries its own machine and the UI shows
+> `Backend: Offline`.
+>
+> For a temporary public demo, start the backend and a quick tunnel:
 >
 > ```powershell
 > cd backend; python -m app.main          # terminal 1: the simulation
 > cd ..; powershell -ExecutionPolicy Bypass -File scripts\start-tunnel.ps1   # terminal 2: public URL
 > ```
 >
-> Then point Vercel at the new hostname and redeploy:
+> Then update the two Vercel env vars and redeploy:
 >
 > ```bash
 > cd frontend
-> npx vercel env rm VITE_API_BASE production
-> npx vercel env add VITE_API_BASE production   # https://<tunnel-host>
-> npx vercel env rm VITE_WS_URL production
-> npx vercel env add VITE_WS_URL production     # wss://<tunnel-host>/ws
+> npx vercel env update VITE_API_BASE --value https://<tunnel-host> --yes
+> npx vercel env update VITE_WS_URL   --value wss://<tunnel-host>/ws --yes
 > npx vercel --prod
 > ```
 >
-> For a permanent URL, deploy the backend to Render (Â§1 below) â€” same two env vars,
-> with `https://<service>.onrender.com` and `wss://<service>.onrender.com/ws`.
+> Quick tunnels die when the host or tunnel stops, and their hostname changes on
+> restart. For a permanent backend, deploy `backend/` to Render (Â§1 below) and point
+> the same two env vars at `https://<service>.onrender.com` and
+> `wss://<service>.onrender.com/ws`.
 
 ### Architecture of the deployment
 
