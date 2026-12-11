@@ -30,7 +30,8 @@ def select_best_bid(bids: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     feasible = [b for b in bids if b.get("feasible")]
     if not feasible:
         return None
-    feasible.sort(key=lambda b: b["bid_score"])
+    # Deterministic robot-ID tie break keeps every agent's view convergent.
+    feasible.sort(key=lambda b: (round(float(b["bid_score"]), 4), str(b.get("robot_id", ""))))
     return feasible[0]
 
 

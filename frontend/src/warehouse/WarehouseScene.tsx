@@ -497,13 +497,12 @@ function Zones({ zones }: { zones: Zone[] }) {
       {zones.map((z) => {
         const isDelivery = z.zone_id.startsWith("DELIVERY")
       const color = isDelivery ? "#00d4ff" : z.zone_id.includes("CHARGING") ? "#a855f7" : z.zone_id.includes("RESTRICTED") ? "#ef4444" : z.zone_id.includes("BUFFER") ? "#f59e0b" : "#10b981"
-        // Some backend zone coords sit outside the 60x60 floor (e.g. loading docks at x=±44).
-        const x = Math.max(-27, Math.min(27, z.x))
-        const zz = Math.max(-27, Math.min(27, z.z))
+        const x = Math.max(-43, Math.min(43, z.x))
+        const zz = Math.max(-28, Math.min(28, z.z))
         return (
           <group key={z.zone_id}>
             <ZoneMark x={x} z={zz} width={6} depth={4} color={color} opacity={isDelivery ? 0.2 : 0.14} />
-            {isDelivery && <LabelSprite text={z.label} color="#00d4ff" position={[x, 0.75, zz]} height={0.62} />}
+            {(isDelivery || z.zone_id.includes("BUFFER")) && <LabelSprite text={z.label} color={isDelivery ? "#00d4ff" : "#fbbf24"} position={[x, 0.75, zz]} height={0.62} />}
           </group>
         )
       })}

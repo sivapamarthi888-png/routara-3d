@@ -52,6 +52,11 @@ class ReservationTable:
                 del self._reservations[k]
             return len(keys)
 
+    def get_robot_reservations(self, robot_id: str) -> Set[ReservationKey]:
+        """Return a snapshot used by bid scoring; callers cannot mutate the table."""
+        with self._lock:
+            return {key for key, holder in self._reservations.items() if holder == robot_id}
+
     def is_reserved(self, row: int, col: int, time_step: int) -> Optional[str]:
         """Return holding robot_id or None."""
         with self._lock:

@@ -552,6 +552,8 @@ class SimulationEngine:
                 "item_id": delivery.get("item_id"),
                 "assigned_robot_id": None,
                 "assigned_robot_ids": [],
+                "assignment_version": 0,
+                "bids": [],
                 "last_robot_id": None,
                 "created_at": now_iso(),
                 "started_at": None,
@@ -564,6 +566,8 @@ class SimulationEngine:
             self.tasks[task_id] = task
         self._log_event("TASK_CREATED", task_id=task_id,
                         description=f"New delivery {task_id}: {task['cargo_name']} x{task['quantity']} -> {task['destination_label']}")
+        self._log_event("TASK_ANNOUNCED", task_id=task_id,
+                        description=f"{task_id} announced to robot agents: pickup, delivery, priority {task['priority']}, weight {task['weight']}")
         return task_id
 
     def cancel_task(self, task_id: str) -> bool:
@@ -736,6 +740,7 @@ class SimulationEngine:
             self._log_event("CENTRAL_DISPATCH", task_id=task["task_id"],
                             description=f"Primary controller dispatched {task['task_id']} to {winner.robot_id}")
         else:
+            task["bids"] = all_bids
             # Log bids (decentralized decision trace)
             for b in all_bids:
                 self._log_event("BID_SUBMITTED", robot_id=b["robot_id"], task_id=task["task_id"],
@@ -751,6 +756,7 @@ class SimulationEngine:
 
         # Assign
         task["status"] = "ASSIGNED"
+        task["assignment_version"] = int(task.get("assignment_version", 0)) + 1
         task["assigned_robot_id"] = winner.robot_id
         task["assigned_robot_ids"] = [winner.robot_id]
         task["started_at"] = now_iso()
@@ -780,7 +786,9 @@ class SimulationEngine:
         task["estimated_time"] = winning_bid["estimated_completion_time"]
 
         self._log_event("TASK_ASSIGNED", robot_id=winner.robot_id, task_id=task["task_id"],
-                        description=f"Task {task['task_id']} assigned to {winner.robot_id} (bid score {winning_bid['bid_score']})")
+                        description=f"Task {task['task_id']} assignment v{task['assignment_version']} confirmed for {winner.robot_id} (estimated cost {winning_bid['bid_score']})")
+        self._log_event("ASSIGNMENT_ACKNOWLEDGED", robot_id=winner.robot_id, task_id=task["task_id"],
+                        description=f"{winner.robot_id} acknowledged assignment v{task['assignment_version']}; stale versions will be ignored")
         if self._is_centralized_scenario() and task["task_id"] == self.scenario.get("task_id"):
             self._scenario_log(
                 f"Central controller assigned {task['task_id']} to exactly one robot: {winner.robot_id}",

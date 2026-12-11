@@ -112,7 +112,7 @@ export default function Warehouse2D({
         {/* Clear circulation aisles */}
         <g opacity={0.72}>
           <rect x={CELL_PX} y={13 * CELL_PX} width={GRID_PX - 2 * CELL_PX} height={3 * CELL_PX} fill="#132131" />
-          {[7, 14, 21].map((col) => (
+           {[7, 14, 21, 28, 35].map((col) => (
             <rect key={col} x={col * CELL_PX} y={CELL_PX} width={2 * CELL_PX} height={GRID_PX - 2 * CELL_PX} fill="#132131" />
           ))}
         </g>
@@ -226,7 +226,7 @@ export default function Warehouse2D({
           const active = activePickup?.row === location.row && activePickup?.col === location.col
           const mapLabel = (location.short_label || location.label).replace(/^Storage Rack\s+/i, "")
           return (
-            <g key={`pickup-${location.zone_id || location.label}`} onClick={() => onPickPickup?.(location)} style={{ cursor: onPickPickup ? "pointer" : "default" }}>
+            <g key={`pickup-${location.zone_id || location.label}`} tabIndex={onPickPickup ? 0 : undefined} role={onPickPickup ? "button" : undefined} aria-label={`Select pickup ${location.label}`} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onPickPickup?.(location) }} onClick={() => { onPickPickup?.(location); window.dispatchEvent(new CustomEvent("routara-pickup-selected", { detail: location })) }} style={{ cursor: onPickPickup ? "pointer" : "default" }}>
               <title>{location.label}</title>
               <circle cx={sx} cy={sy} r={markerSize} fill={active ? "rgba(251,191,36,0.45)" : "rgba(251,191,36,0.16)"} stroke="#fbbf24" strokeWidth={active ? 3 : 1.5} />
               <path d={`M ${sx - 5} ${sy} L ${sx} ${sy - 5} L ${sx + 5} ${sy} L ${sx} ${sy + 5} Z`} fill="#fde68a" />
@@ -244,7 +244,10 @@ export default function Warehouse2D({
           return (
             <g
               key={destination.zone_id || destination.label}
-              onClick={() => onPickDestination?.(destination)}
+              onClick={() => { onPickDestination?.(destination); window.dispatchEvent(new CustomEvent("routara-destination-selected", { detail: destination })) }}
+              tabIndex={onPickDestination ? 0 : undefined}
+              role={onPickDestination ? "button" : undefined}
+              aria-label={`Select destination ${destination.label}`}
               style={{ cursor: onPickDestination ? "pointer" : "default" }}
             >
               <title>{destination.label}</title>
