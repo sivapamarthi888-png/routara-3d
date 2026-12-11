@@ -136,6 +136,7 @@ export default function ScenarioPage() {
         destination_method: "predefined",
         pickup_location_id: selectedPickup.item_id,
         pickup_item_id: selectedPickup.item_id,
+        pickup_rack_id: selectedPickup.rack_id,
         item_id: selectedPickup.item_id,
       })
       setMessage(`${defs[id]?.name || id} started with ${selectedPickup.name || selectedPickup.label}.`)

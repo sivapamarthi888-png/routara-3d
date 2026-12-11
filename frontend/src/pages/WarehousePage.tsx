@@ -182,6 +182,7 @@ export default function WarehousePage() {
         destination_method: "predefined",
         pickup_location_id: pickup?.location_id || pickup?.item_id,
         pickup_item_id: pickup?.item_id,
+        pickup_rack_id: pickup?.rack_id,
         item_id: product.item_id,
       })
       setTrackedTaskId(res.task_id)

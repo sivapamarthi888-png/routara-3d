@@ -176,6 +176,27 @@ def test_inventory_lookup_reserves_pickup():
     assert eng.grid.is_navigable_cell(inv["pickup_row"], inv["pickup_col"])
 
 
+def test_all_racks_use_authoritative_pickup_points():
+    eng = SimulationEngine(mode="DECENTRALIZED")
+    expected = {
+        **{f"RACK-{letter}-01": (3, col) for letter, col in
+           (("A", 5), ("B", 11), ("C", 18), ("D", 25), ("E", 32), ("F", 39))},
+        **{f"RACK-{letter}-02": (25, col) for letter, col in
+           (("A", 5), ("B", 11), ("C", 18), ("D", 25), ("E", 32), ("F", 39))},
+    }
+    assert set(eng.grid.rack_pickup_points) == set(expected)
+    for rack_id, point in expected.items():
+        task = {
+            "task_id": f"T-{rack_id}", "cargo_type": "package",
+            "quantity": 1, "weight": 1.0, "priority": 1,
+            "pickup_rack_id": rack_id,
+        }
+        inv = eng._lookup_inventory(task)
+        assert inv is not None
+        assert (inv["pickup_row"], inv["pickup_col"]) == point
+        assert inv["rack_id"] == rack_id
+
+
 def test_destination_validation():
     eng = SimulationEngine(mode="DECENTRALIZED")
     res = eng.grid.validate_destination(2, 5)
@@ -408,7 +429,10 @@ def test_sequential_auction_requires_confirmed_owner_and_version():
 
 
 @pytest.mark.parametrize(("rack_id", "zone_id"), [
-    ("RACK-C-02", "BUFFER-LEFT"), ("RACK-D-01", "BUFFER-RIGHT"),
+    *[(f"RACK-{letter}-{row}", "BUFFER-LEFT")
+      for letter in ("A", "B", "C") for row in ("01", "02")],
+    *[(f"RACK-{letter}-{row}", "BUFFER-RIGHT")
+      for letter in ("D", "E", "F") for row in ("01", "02")],
 ])
 def test_post_delivery_uses_middle_buffers(rack_id, zone_id):
     eng = _fleet_engine("DECENTRALIZED")

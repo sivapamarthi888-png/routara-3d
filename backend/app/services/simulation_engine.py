@@ -204,22 +204,18 @@ class SimulationEngine:
                     ("PALLET-MACHINERY-06", "Machinery", "pallet", 6, 15.0),
                     ("PALLET-CONSUMER-07", "Consumer Goods", "pallet", 22, 3.0),
                 ]
-                # (rack_id, level, qty, pickup_row, pickup_col) -> pickup cells are navigable aisle cells
+                # rack IDs are resolved through the authoritative grid mapping.
                 rack_cells = [
-                    ("RACK-A-01", 2, 1, 27, 7),
-                    ("RACK-B-01", 2, 2, 27, 14),
-                    ("RACK-C-01", 2, 3, 27, 21),
-                    ("RACK-D-01", 2, 4, 27, 28),
-                    ("RACK-A-02", 3, 1, 26, 7),
-                    ("RACK-B-02", 3, 2, 26, 14),
+                    ("RACK-A-01", 2, 1), ("RACK-B-01", 2, 2),
+                    ("RACK-C-01", 2, 3), ("RACK-D-01", 2, 4),
+                    ("RACK-A-02", 3, 1), ("RACK-B-02", 3, 2),
                 ]
                 idx = 0
-                for rack_id, level, qty, prow, pcol in rack_cells:
+                for rack_id, level, _ in rack_cells:
                     if idx >= len(cargo_list):
                         break
                     name, cat, _, total_qty, wpu = cargo_list[idx]
-                    # world position at the pickup (aisle) cell
-                    x, z = self.grid.grid_to_world(prow, pcol)
+                    point = self.grid.rack_pickup(rack_id)
                     item = InventoryItem(
                         item_id=f"ITEM-{idx+1:03d}",
                         name=name,
@@ -228,8 +224,8 @@ class SimulationEngine:
                         available=total_qty,
                         rack_id=rack_id,
                         level=level,
-                        x=x, y=0.25, z=z,
-                        grid_row=prow, grid_col=pcol,
+                        x=point["x"], y=0.25, z=point["z"],
+                        grid_row=point["row"], grid_col=point["col"],
                         weight_per_unit=wpu,
                     )
                     db.add(item)
@@ -241,20 +237,19 @@ class SimulationEngine:
             # rack cells without duplicating existing item IDs.
             existing_racks = {str(item.rack_id) for item in db.query(InventoryItem).all()}
             extra_racks = [
-                ("RACK-C-01", 27, 21), ("RACK-D-01", 27, 28),
-                ("RACK-E-01", 27, 35), ("RACK-F-01", 27, 42),
-                ("RACK-C-02", 26, 21), ("RACK-D-02", 26, 28),
-                ("RACK-E-02", 26, 35), ("RACK-F-02", 26, 42),
+                "RACK-C-01", "RACK-D-01", "RACK-E-01", "RACK-F-01",
+                "RACK-C-02", "RACK-D-02", "RACK-E-02", "RACK-F-02",
             ]
             next_item = db.query(InventoryItem).count() + 1
-            for rack_id, prow, pcol in extra_racks:
+            for rack_id in extra_racks:
                 if rack_id in existing_racks:
                     continue
-                x, z = self.grid.grid_to_world(prow, pcol)
+                point = self.grid.rack_pickup(rack_id)
                 db.add(InventoryItem(
                     item_id=f"ITEM-{next_item:03d}", name=f"Rack {rack_id} Stock",
                     category="package", quantity=20, available=20, rack_id=rack_id,
-                    level=2, x=x, y=0.25, z=z, grid_row=prow, grid_col=pcol,
+                    level=2, x=point["x"], y=0.25, z=point["z"],
+                    grid_row=point["row"], grid_col=point["col"],
                     weight_per_unit=1.0,
                 ))
                 next_item += 1
@@ -262,7 +257,9 @@ class SimulationEngine:
 
             # Seed charging stations
             for item in db.query(InventoryItem).all():
-                item.x, item.z = self.grid.grid_to_world(item.grid_row, item.grid_col)
+                point = self.grid.rack_pickup(str(item.rack_id))
+                item.x, item.z = point["x"], point["z"]
+                item.grid_row, item.grid_col = point["row"], point["col"]
             db.commit()
 
             if db.query(ChargingStation).count() == 0:
@@ -571,6 +568,7 @@ class SimulationEngine:
                 "destination_method": delivery.get("destination_method", "manual"),
                 "pickup_location_id": delivery.get("pickup_location_id"),
                 "pickup_item_id": delivery.get("pickup_item_id"),
+                "pickup_rack_id": delivery.get("pickup_rack_id"),
                 "pickup_row": None,
                 "pickup_col": None,
                 "pickup_x": None,
@@ -655,6 +653,15 @@ class SimulationEngine:
         try:
             # Operator selected a specific product: honour it when it still has
             # enough stock, otherwise fall through to the normal allocation.
+            requested_rack = task.get("pickup_rack_id")
+            if requested_rack:
+                item = db.query(InventoryItem).filter(
+                    InventoryItem.rack_id == requested_rack,
+                    InventoryItem.available >= task["quantity"],
+                ).first()
+                if item is not None:
+                    return self._inventory_payload(item)
+
             preferred_id = task.get("pickup_item_id") or task.get("pickup_location_id") or task.get("item_id")
             if preferred_id:
                 item = db.query(InventoryItem).filter(
@@ -709,7 +716,17 @@ class SimulationEngine:
     # ---------------- task lifecycle ----------------
     def _process_pending_tasks(self) -> None:
         now = time.time()
-        for task in list(self.tasks.values()):
+        # Higher priority deliveries claim constrained routes first. Equal
+        # priorities are deterministic by task ID.
+        pending_tasks = sorted(
+            self.tasks.values(),
+            key=lambda task: (
+                -int(task.get("priority", 1)),
+                str(task.get("created_at", "")),
+                str(task.get("task_id", "")),
+            ),
+        )
+        for task in pending_tasks:
             status = task["status"]
 
             if status == "WAITING_FOR_INVENTORY":
@@ -821,9 +838,52 @@ class SimulationEngine:
         path_to_delivery = winning_bid["path_to_delivery"]
         full_path = path_to_pickup + path_to_delivery[1:]  # avoid duplicating pickup
 
-        # Reserve path in MAPF table
-        start_t = int(time.time() * 10)  # coarse time step
-        reserved = self.reservation_table.reserve_path(winner.robot_id, full_path, start_t)
+        # Reserve the entire constrained route before ownership becomes active.
+        # A lower-priority task waits behind an existing reservation rather than
+        # entering the same aisle at the same time.
+        base_t = int(time.time() * 10)
+        reservation_start = None
+        for delay in range(0, self.reservation_table._horizon):
+            candidate = base_t + delay
+            if self.reservation_table.reserve_path(winner.robot_id, full_path, candidate):
+                reservation_start = candidate
+                break
+        if reservation_start is None:
+            task["status"] = "BIDDING"
+            task["assigned_robot_id"] = None
+            task["assigned_robot_ids"] = []
+            task["ownership"] = None
+            task["bid_retry_at"] = time.time() + 1.0
+            self._log_event(
+                "PATH_WAIT",
+                task_id=task["task_id"],
+                robot_id=winner.robot_id,
+                severity="warning",
+                description=(
+                    f"{winner.robot_id} waits: no safe reserved route for priority "
+                    f"{task['priority']} delivery {task['task_id']}"
+                ),
+            )
+            return
+        start_t = reservation_start
+        if reservation_start > base_t:
+            self._log_event(
+                "PATH_RESERVED_WAIT",
+                task_id=task["task_id"],
+                robot_id=winner.robot_id,
+                severity="warning",
+                description=(
+                    f"Priority {task['priority']} delivery reserved a delayed "
+                    f"shared-path entry for {winner.robot_id} (wait {reservation_start - base_t} ticks)"
+                ),
+            )
+        else:
+            self._log_event(
+                "PATH_RESERVED",
+                task_id=task["task_id"],
+                robot_id=winner.robot_id,
+                description=f"Reserved shared route for priority {task['priority']} delivery",
+            )
 
         winner.current_task_id = task["task_id"]
         if not decentralized:
@@ -955,6 +1015,7 @@ class SimulationEngine:
                 return
             if not self._route_to_buffer(agent, task):
                 return
+            self.reservation_table.release_all_for_robot(agent.robot_id)
             agent.current_task_id = None
             agent.set_state("IDLE")
             self._log_event("BUFFER_REACHED", robot_id=agent.robot_id, task_id=task_id,
@@ -1145,8 +1206,12 @@ class SimulationEngine:
                     self.scenario["status"] = "completed"
 
     def _route_to_buffer(self, agent: RobotAgent, task: Dict[str, Any]) -> bool:
-        rack = next((r for r in self.grid.racks if r.rack_id == task.get("rack_id")), None)
-        left = (rack.grid_col_min if rack else task.get("pickup_col") or 0) <= 21
+        rack_id = str(task.get("pickup_rack_id") or task.get("rack_id") or task.get("pickup_rack_id") or "")
+        # A-C always use the middle-left buffer; D-F use middle-right. This is
+        # based on the source rack, never the destination or robot identity.
+        left = rack_id.upper().startswith(("RACK-A", "RACK-B", "RACK-C"))
+        if not rack_id:
+            left = int(task.get("pickup_col") or 0) <= 21
         zone = self.grid.zones["BUFFER-LEFT" if left else "BUFFER-RIGHT"]
         cells = [(row, col) for row in range(zone.grid_row_min, zone.grid_row_max + 1)
                  for col in range(zone.grid_col_min, zone.grid_col_max + 1)]
@@ -1161,7 +1226,25 @@ class SimulationEngine:
                 route = astar(here, cell, self.grid.rows, self.grid.cols,
                               self.grid.obstacles | self.grid.restricted | (occupied & set(cells)))
                 if route:
-                    agent.assign_route(route, int(time.time() * 10))
+                    base_t = int(time.time() * 10)
+                    reservation_start = None
+                    for delay in range(self.reservation_table._horizon):
+                        candidate = base_t + delay
+                        if self.reservation_table.reserve_path(agent.robot_id, route, candidate):
+                            reservation_start = candidate
+                            break
+                    if reservation_start is None:
+                        continue
+                    agent.assign_route(route, reservation_start)
+                    self._log_event(
+                        "BUFFER_ROUTE_RESERVED",
+                        robot_id=agent.robot_id,
+                        task_id=task.get("task_id"),
+                        description=(
+                            f"{agent.robot_id} reserved a {('left' if left else 'right')} "
+                            f"buffer route from rack {rack_id or 'unknown'}"
+                        ),
+                    )
                     break
         return False
 

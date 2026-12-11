@@ -90,6 +90,14 @@ class WarehouseGrid:
             return False
         return True
 
+    def rack_pickup(self, rack_id: str) -> Dict[str, object]:
+        """Return the canonical aisle interaction point for a rack."""
+        if rack_id not in self.rack_pickup_points:
+            raise KeyError(f"Unknown rack {rack_id}")
+        row, col = self.rack_pickup_points[rack_id]
+        x, z = self.grid_to_world(row, col)
+        return {"rack_id": rack_id, "row": row, "col": col, "x": x, "z": z}
+
     # ---------------- layout helpers ----------------
     def _add_rack(self, rack: RackDef) -> None:
         self.racks.append(rack)
@@ -134,6 +142,17 @@ class WarehouseGrid:
             # with a gap at rows 13-15 forming a horizontal cross-aisle
             self._add_rack(RackDef(f"{block_id}-01", 0.0, 0.0, 5.0, 10.0, 4, 4, 12, c0, c1))
             self._add_rack(RackDef(f"{block_id}-02", 0.0, 0.0, 5.0, 10.0, 4, 16, 24, c0, c1))
+
+        # Canonical aisle interaction point for every rack. These points are
+        # shared by inventory, API task creation, bidding, routing and UI
+        # telemetry; they are never inferred from an item/index position.
+        rack_centres = (("A", 5), ("B", 11), ("C", 18), ("D", 25), ("E", 32), ("F", 39))
+        self.rack_pickup_points: Dict[str, Tuple[int, int]] = {
+            f"RACK-{letter}-01": (3, col) for letter, col in rack_centres
+        }
+        self.rack_pickup_points.update({
+            f"RACK-{letter}-02": (25, col) for letter, col in rack_centres
+        })
 
         # Interior steel support columns in aisles (sparse)
         for r in range(6, 24, 6):
