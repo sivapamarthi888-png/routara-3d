@@ -236,6 +236,30 @@ class SimulationEngine:
                     idx += 1
                 db.commit()
 
+            # Every physical rack is a valid pickup location. Older databases
+            # were seeded with only six inventory rows; fill the remaining
+            # rack cells without duplicating existing item IDs.
+            existing_racks = {str(item.rack_id) for item in db.query(InventoryItem).all()}
+            extra_racks = [
+                ("RACK-C-01", 27, 21), ("RACK-D-01", 27, 28),
+                ("RACK-E-01", 27, 35), ("RACK-F-01", 27, 42),
+                ("RACK-C-02", 26, 21), ("RACK-D-02", 26, 28),
+                ("RACK-E-02", 26, 35), ("RACK-F-02", 26, 42),
+            ]
+            next_item = db.query(InventoryItem).count() + 1
+            for rack_id, prow, pcol in extra_racks:
+                if rack_id in existing_racks:
+                    continue
+                x, z = self.grid.grid_to_world(prow, pcol)
+                db.add(InventoryItem(
+                    item_id=f"ITEM-{next_item:03d}", name=f"Rack {rack_id} Stock",
+                    category="package", quantity=20, available=20, rack_id=rack_id,
+                    level=2, x=x, y=0.25, z=z, grid_row=prow, grid_col=pcol,
+                    weight_per_unit=1.0,
+                ))
+                next_item += 1
+            db.commit()
+
             # Seed charging stations
             for item in db.query(InventoryItem).all():
                 item.x, item.z = self.grid.grid_to_world(item.grid_row, item.grid_col)
