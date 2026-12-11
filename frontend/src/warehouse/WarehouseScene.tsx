@@ -18,7 +18,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber"
 import { Html, Line, OrbitControls } from "@react-three/drei"
 import { useSimStore } from "@/store/simulation"
 import type { Robot } from "@/types"
-import { listLocations, validateDestination } from "@/services/api"
+import { listLocations, listWarehouseLocations, validateDestination } from "@/services/api"
 import { CAMERA_EVENT } from "@/warehouse/camera"
 import { FLEET_IDS, robotColor, robotStatusColor } from "@/lib/robotVisuals"
 
@@ -203,6 +203,10 @@ function ZoneMark({
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.012, 0]} raycast={() => null}>
         <planeGeometry args={[width, depth]} />
         <meshBasicMaterial color={color} transparent opacity={opacity} depthWrite={false} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
+        <planeGeometry args={[width, depth]} />
+        <meshBasicMaterial transparent opacity={0} />
       </mesh>
       <Line
         raycast={() => null}
@@ -496,13 +500,18 @@ function Zones({ zones }: { zones: Zone[] }) {
     <group>
       {zones.map((z) => {
         const isDelivery = z.zone_id.startsWith("DELIVERY")
-      const color = isDelivery ? "#00d4ff" : z.zone_id.includes("CHARGING") ? "#a855f7" : z.zone_id.includes("RESTRICTED") ? "#ef4444" : z.zone_id.includes("BUFFER") ? "#f59e0b" : "#10b981"
+        const isPickup = z.zone_id.startsWith("PICKUP-")
+        const color = isDelivery ? "#00d4ff" : isPickup ? "#fbbf24" : z.zone_id.includes("CHARGING") ? "#a855f7" : z.zone_id.includes("RESTRICTED") ? "#ef4444" : z.zone_id.includes("BUFFER") ? "#f59e0b" : "#10b981"
         const x = Math.max(-43, Math.min(43, z.x))
         const zz = Math.max(-28, Math.min(28, z.z))
         return (
-          <group key={z.zone_id}>
+            <group key={z.zone_id} onClick={(e) => {
+              e.stopPropagation()
+              if (isDelivery) window.dispatchEvent(new CustomEvent("routara-destination-selected", { detail: z }))
+              if (isPickup) window.dispatchEvent(new CustomEvent("routara-pickup-selected", { detail: z }))
+            }}>
             <ZoneMark x={x} z={zz} width={6} depth={4} color={color} opacity={isDelivery ? 0.2 : 0.14} />
-            {(isDelivery || z.zone_id.includes("BUFFER")) && <LabelSprite text={z.label} color={isDelivery ? "#00d4ff" : "#fbbf24"} position={[x, 0.75, zz]} height={0.62} />}
+            {(isDelivery || isPickup || z.zone_id.includes("BUFFER")) && <LabelSprite text={z.label} color={isDelivery ? "#00d4ff" : "#fbbf24"} position={[x, 0.75, zz]} height={0.62} />}
           </group>
         )
       })}
@@ -1316,8 +1325,16 @@ export default function InteractiveWarehouse({
   }, [])
 
   useEffect(() => {
-    listLocations()
-      .then((list: Zone[]) => setZones(Array.isArray(list) ? list : []))
+    Promise.all([listLocations(), listWarehouseLocations()])
+      .then(([destinations, warehouse]) => {
+        const delivery = Array.isArray(destinations) ? destinations : []
+        const pickup = Array.isArray(warehouse?.pickup) ? warehouse.pickup.map((p: any) => ({
+          zone_id: `PICKUP-${p.item_id || p.location_id}`,
+          label: p.short_label || p.label || p.item_id,
+          x: p.x, z: p.z, row: p.row, col: p.col,
+        })) : []
+        setZones([...delivery, ...pickup])
+      })
       .catch(() => {})
   }, [])
 

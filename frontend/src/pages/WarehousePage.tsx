@@ -72,6 +72,19 @@ export default function WarehousePage() {
     listInventory().then((rows) => setInventoryFallback(rows || [])).catch(() => {})
   }, [])
 
+  // The 2D map and 3D scene publish the same location-selection events so
+  // either view can drive this single delivery form.
+  useEffect(() => {
+    const onPickup = (e: Event) => pickPickup((e as CustomEvent).detail)
+    const onDestination = (e: Event) => pickDestination((e as CustomEvent).detail)
+    window.addEventListener("routara-pickup-selected", onPickup)
+    window.addEventListener("routara-destination-selected", onDestination)
+    return () => {
+      window.removeEventListener("routara-pickup-selected", onPickup)
+      window.removeEventListener("routara-destination-selected", onDestination)
+    }
+  }, [])
+
   const inventory: InventoryItem[] = sim?.inventory?.length ? sim.inventory : inventoryFallback
   const product = inventory.find((item) => item.item_id === selectedItemId) || inventory[0] || null
 
