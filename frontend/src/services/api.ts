@@ -9,27 +9,49 @@ let wsReconnectTimer: any = null
 let wsPingTimer: any = null
 let wsPongTimer: any = null
 let wsListeners: Array<(msg: any) => void> = []
+let wsEverConnected = false
+let wsAttempt = 0
+
+// Retry delays are short at first (the common case: a cold Render instance is
+// still booting) and back off so a long outage does not hammer the backend.
+const RECONNECT_DELAYS_MS = [2500, 4000, 7000, 12000, 20000, 30000]
 
 function clearSocketTimers(): void {
   if (wsPingTimer) { clearInterval(wsPingTimer); wsPingTimer = null }
   if (wsPongTimer) { clearTimeout(wsPongTimer); wsPongTimer = null }
 }
 
+function setConnectionState(state: "connecting" | "connected" | "reconnecting" | "disconnected"): void {
+  useSimStore.getState().setConnectionState(state)
+}
+
 function scheduleReconnect(): void {
   if (wsReconnectTimer) return
+  const delay = RECONNECT_DELAYS_MS[Math.min(wsAttempt, RECONNECT_DELAYS_MS.length - 1)]
+  wsAttempt += 1
   wsReconnectTimer = setTimeout(() => {
     wsReconnectTimer = null
     connectWebSocket()
-  }, 3000)
+  }, delay)
 }
 
-export function connectWebSocket(): void {
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
+export function connectWebSocket(force = false): void {
+  if (!force && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return
+  if (force && ws) {
+    try { ws.close() } catch { /* ignore */ }
+    ws = null
+  }
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    setConnectionState("disconnected")
+    scheduleReconnect()
+    return
+  }
+  setConnectionState(wsEverConnected ? "reconnecting" : "connecting")
   let socket: WebSocket
   try {
     socket = new WebSocket(WS_URL)
   } catch {
-    useSimStore.getState().setConnected(false)
+    setConnectionState("disconnected")
     scheduleReconnect()
     return
   }
@@ -40,6 +62,9 @@ export function connectWebSocket(): void {
 
   socket.onopen = () => {
     if (!isCurrent()) return
+    wsEverConnected = true
+    wsAttempt = 0
+    setConnectionState("connected")
     useSimStore.getState().setConnected(true)
     if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null }
     // Application-level heartbeat: a quick tunnel can silently drop an idle
@@ -79,6 +104,7 @@ export function connectWebSocket(): void {
   socket.onclose = () => {
     if (!isCurrent()) return
     clearSocketTimers()
+    setConnectionState(wsEverConnected ? "reconnecting" : "disconnected")
     useSimStore.getState().setConnected(false)
     ws = null
     scheduleReconnect()
@@ -87,15 +113,18 @@ export function connectWebSocket(): void {
   socket.onerror = () => {
     if (!isCurrent()) return
     useSimStore.getState().setConnected(false)
+    setConnectionState(wsEverConnected ? "reconnecting" : "disconnected")
     // Let onclose drive reconnect; force it if the socket never closes.
     try { socket.close() } catch { /* ignore */ }
   }
 }
 
-// The quick tunnel can drop while the tab is in the background; reconnect as
-// soon as the operator returns instead of waiting for the next timer tick.
+// A suspended tab or a sleeping Render instance can drop the socket while the
+// page is in the background; reconnect as soon as the operator returns instead
+// of waiting for the next timer tick.
 if (typeof window !== "undefined") {
   window.addEventListener("online", () => connectWebSocket())
+  window.addEventListener("offline", () => setConnectionState("disconnected"))
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") connectWebSocket()
   })
@@ -106,10 +135,13 @@ export function disconnectWebSocket(): void {
     clearTimeout(wsReconnectTimer)
     wsReconnectTimer = null
   }
+  clearSocketTimers()
   if (ws) {
     ws.close()
     ws = null
   }
+  wsAttempt = 0
+  setConnectionState("disconnected")
   useSimStore.getState().setConnected(false)
 }
 

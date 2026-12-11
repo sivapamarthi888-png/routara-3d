@@ -7,6 +7,7 @@ import NotificationCenter from "@/components/NotificationCenter"
 export default function Topbar({ pages, active }: { pages: any[]; active: string }) {
   const {
     connected,
+    connectionState,
     setConnected,
     simSpeed,
     setSpeed,
@@ -16,6 +17,13 @@ export default function Topbar({ pages, active }: { pages: any[]; active: string
     setSidebarOpen,
   } = useSimStore()
   const location = useLocation()
+
+  const connectionMeta = {
+    connected: { label: "LIVE — WS Connected", dot: "bg-emerald-400", text: "text-emerald-400" },
+    connecting: { label: "CONNECTING — WS", dot: "bg-amber-400", text: "text-amber-400" },
+    reconnecting: { label: "RECONNECTING — WS", dot: "bg-amber-400", text: "text-amber-400" },
+    disconnected: { label: "OFFLINE — WS Disconnected", dot: "bg-rose-500", text: "text-rose-400" },
+  }[connectionState]
 
   const handleSpeed = (v: number) => {
     setSpeed(v)
@@ -32,10 +40,10 @@ export default function Topbar({ pages, active }: { pages: any[]; active: string
           <MenuIcon size={20} />
         </button>
         <div className="hidden md:flex items-center gap-1">
-          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          <div className={`w-2 h-2 rounded-full ${connectionMeta.dot} ${connected ? "animate-pulse" : ""}`} />
           <span className="text-xs font-medium text-gray-300">ROUTARA System</span>
           <span className="w-px h-3 bg-steel mx-2" />
-          <span className="text-xs text-cyan-400">{connected ? "LIVE — WS Connected" : "OFFLINE — WS Disconnected"}</span>
+          <span className={`text-xs ${connectionMeta.text}`}>{connectionMeta.label}</span>
         </div>
       </div>
 

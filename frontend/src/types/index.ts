@@ -156,6 +156,7 @@ export interface DeliveryCreate {
   destination_col?: number | null
   destination_label?: string | null
   destination_method?: "manual" | "predefined" | "coordinates"
+  item_id?: string | null
 }
 
 export interface LogEntry {

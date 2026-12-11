@@ -1,7 +1,7 @@
 /**
  * Canonical robot identity colours (mirrors backend app/simulation/fleet.py).
  *
- * Both the 3D warehouse and the fleet dashboard read from this map, so a robot
+ * Both the 2D warehouse and the fleet dashboard read from this map, so a robot
  * always has the same identity colour in every view.
  */
 export const ROBOT_COLORS: Record<string, string> = {

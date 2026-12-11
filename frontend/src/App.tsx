@@ -1,14 +1,14 @@
-import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom"
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom"
 import { lazy, Suspense, useEffect } from "react"
 import { useSimStore } from "@/store/simulation"
 import { connectWebSocket, simStart, simState } from "@/services/api"
 import Sidebar from "@/components/Sidebar"
 import Topbar from "@/components/Topbar"
-import { Truck, Bot, Package, Activity, Network, ShieldAlert, LayoutDashboard, BarChart, FileText, Settings, AlertTriangle, Monitor } from "lucide-react"
+import { Truck, Bot, Package, Activity, Network, ShieldAlert, LayoutDashboard, BarChart, FileText, Settings, AlertTriangle, MapPinned } from "lucide-react"
 
 const PAGES: { id: string; label: string; icon: React.ElementType; path: string }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard, path: "/" },
-  { id: "warehouse", label: "Live 3D Warehouse", icon: Monitor, path: "/warehouse" },
+  { id: "warehouse", label: "Live 2D Warehouse", icon: MapPinned, path: "/warehouse" },
   { id: "fleet", label: "Fleet Management", icon: Bot, path: "/fleet" },
   { id: "delivery", label: "Delivery Requests", icon: Truck, path: "/delivery" },
   { id: "tasks", label: "Task Management", icon: Package, path: "/tasks" },
@@ -68,6 +68,11 @@ function Shell() {
               {PAGES.map((p) => (
                 <Route key={p.id} path={p.path} element={<PageStub id={p.id} />} />
               ))}
+              {/* Legacy 3D warehouse entry points now resolve to the 2D map. */}
+              <Route path="/warehouse/3d" element={<Navigate to="/warehouse" replace />} />
+              <Route path="/live-3d" element={<Navigate to="/warehouse" replace />} />
+              <Route path="/3d-warehouse" element={<Navigate to="/warehouse" replace />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
         </main>

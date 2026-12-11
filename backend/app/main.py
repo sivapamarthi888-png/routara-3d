@@ -201,6 +201,7 @@ async def create_task(delivery: DeliveryCreate, db: Session = Depends(get_db)):
         "destination_col": delivery.destination_col,
         "destination_label": delivery.destination_label,
         "destination_method": delivery.destination_method,
+        "item_id": delivery.item_id,
     })
     task = sim_engine.tasks.get(task_id)
     # persist
@@ -313,6 +314,7 @@ async def create_delivery(delivery: DeliveryCreate):
         "destination_col": delivery.destination_col,
         "destination_label": delivery.destination_label,
         "destination_method": delivery.destination_method,
+        "item_id": delivery.item_id,
     })
     return {"task_id": task_id, "status": "created"}
 

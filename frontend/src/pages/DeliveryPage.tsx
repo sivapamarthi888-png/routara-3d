@@ -228,7 +228,7 @@ export default function DeliveryPage() {
                 </select>
               </div>
               <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/5 p-3 text-[11px] text-gray-400">
-                After confirming, the Failure Resilience Lab opens automatically with the live 3D delivery
+                After confirming, the Failure Resilience Lab opens automatically with the live 2D delivery
                 and the robot-to-robot communication feed.
               </div>
               <div className="flex justify-end gap-2 pt-1">

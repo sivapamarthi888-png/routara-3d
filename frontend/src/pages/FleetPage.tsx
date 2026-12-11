@@ -62,7 +62,7 @@ export default function FleetPage() {
         <div className="flex gap-2">
           <Btn onClick={refresh} variant="ghost" icon={<RefreshCw size={16} />}>Refresh</Btn>
           <Btn onClick={() => navigate("/warehouse")} variant="primary" icon={<Crosshair size={16} />}>
-            Open 3D Warehouse
+            Open 2D Warehouse
           </Btn>
         </div>
       </div>
@@ -271,7 +271,7 @@ function RobotMonitor({ robotId, onClose, onFocus }: { robotId: string; onClose:
           </div>
         </div>
         <div className="flex gap-2">
-          <Btn onClick={onFocus} size="small" variant="primary" icon={<Crosshair size={14} />}>Focus in 3D</Btn>
+          <Btn onClick={onFocus} size="small" variant="primary" icon={<Crosshair size={14} />}>Focus on map</Btn>
           <Btn onClick={onClose} size="small" variant="ghost">Close</Btn>
         </div>
       </div>

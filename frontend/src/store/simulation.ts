@@ -2,9 +2,12 @@ import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import type { Robot, Task, SimState, InventoryItem, DashboardStats, LogEntry } from "@/types"
 
+export type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected"
+
 interface SimulationStore {
   // connection
   connected: boolean
+  connectionState: ConnectionState
   wsUrl: string
   // state
   sim: SimState | null
@@ -26,6 +29,7 @@ interface SimulationStore {
   theme: "dark" | "light"
   // actions
   setConnected: (v: boolean) => void
+  setConnectionState: (v: ConnectionState) => void
   setState: (s: SimState) => void
   setStats: (s: DashboardStats) => void
   setSelectedRobot: (id: string | null) => void
@@ -47,6 +51,7 @@ export const useSimStore = create<SimulationStore>()(
   persist(
     (set) => ({
       connected: false,
+      connectionState: "connecting",
       wsUrl: "ws://127.0.0.1:8000/ws",
       sim: null,
       stats: null,
@@ -65,6 +70,7 @@ export const useSimStore = create<SimulationStore>()(
       simSpeed: 1,
       theme: "dark",
       setConnected: (v) => set({ connected: v }),
+      setConnectionState: (v) => set({ connectionState: v, connected: v === "connected" }),
       setState: (s) =>
         set((state) => {
           const robots = s.robots || []

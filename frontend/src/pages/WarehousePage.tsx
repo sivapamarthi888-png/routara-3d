@@ -1,474 +1,448 @@
-import { useEffect, useState, useCallback } from "react"
-import { useSimStore } from "@/store/simulation"
+import { useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import InteractiveWarehouse, { type RobotDiagnostic } from "@/warehouse/WarehouseScene"
-import CameraButtons from "@/warehouse/CameraButtons"
-import { createDelivery, listLocations } from "@/services/api"
+import { useSimStore, type ConnectionState } from "@/store/simulation"
+import Warehouse2D, { RobotTelemetry, type WarehouseDestination } from "@/warehouse/Warehouse2D"
+import { createDelivery, listInventory, listLocations } from "@/services/api"
 import { robotColor } from "@/lib/robotVisuals"
+import { Panel, Btn, SectionTitle, Divider } from "@/components/ui"
+import type { InventoryItem } from "@/types"
 import {
-  Panel,
-  Badge,
-  InputField,
-  Btn,
-  SectionTitle,
-  Divider,
-} from "@/components/ui"
-import { Plus, MapPin, ShieldAlert, Bot as BotIcon } from "lucide-react"
+  Plus, MapPin, ShieldAlert, Bot as BotIcon, Package, Radio,
+  CheckCircle2, CircleDot, Truck, Waypoints, Gauge, AlertTriangle,
+} from "lucide-react"
 
-type DeliveryFormState = {
-  cargo_name: string
-  cargo_type: string
-  quantity: number
-  weight: number
-  priority: number
-  destination_x: number | null
-  destination_z: number | null
-  destination_row: number | null
-  destination_col: number | null
-  destination_label: string
-  destination_method: "manual" | "predefined" | "coordinates"
+const CONNECTION_META: Record<ConnectionState, { label: string; dot: string; text: string; border: string }> = {
+  connected: { label: "Connected", dot: "bg-emerald-400", text: "text-emerald-400", border: "border-emerald-500/40 bg-emerald-500/5" },
+  connecting: { label: "Connecting", dot: "bg-amber-400 animate-pulse", text: "text-amber-400", border: "border-amber-500/40 bg-amber-500/5" },
+  reconnecting: { label: "Reconnecting", dot: "bg-amber-400 animate-pulse", text: "text-amber-400", border: "border-amber-500/40 bg-amber-500/5" },
+  disconnected: { label: "Disconnected", dot: "bg-rose-500", text: "text-rose-400", border: "border-rose-500/40 bg-rose-500/5" },
+}
+
+const stateText = (state: string) => {
+  switch (state) {
+    case "IDLE": return "text-emerald-400"
+    case "MOVING_TO_PICKUP":
+    case "MOVING_TO_DELIVERY":
+    case "DELIVERING":
+    case "PICKING":
+    case "ASSIGNED": return "text-cyan-400"
+    case "WAITING": return "text-amber-400"
+    case "CHARGING": return "text-purple-400"
+    case "FAILED":
+    case "OFFLINE": return "text-rose-400"
+    default: return "text-gray-400"
+  }
+}
+
+const eventColor = (type: string) => {
+  if (type.includes("COLLISION") || type.includes("FAIL")) return "text-rose-400"
+  if (type.includes("REDISTRIBUT") || type.includes("CANCEL") || type.includes("WAIT")) return "text-amber-400"
+  if (type.includes("ASSIGNED") || type.includes("APPROV") || type.includes("COMPLETED") || type.includes("PICKUP")) return "text-emerald-400"
+  if (type.includes("BID") || type.includes("DISPATCH") || type.includes("PEER")) return "text-cyan-400"
+  return "text-gray-400"
 }
 
 export default function WarehousePage() {
   const navigate = useNavigate()
   const {
-    robots, simSpeed, setSpeed, connected,
+    robots, tasks, sim, connected, connectionState, simSpeed, setSpeed,
     setSelectedRobot, selectedRobot, showPaths, togglePaths,
-    showLabels, toggleLabels, showHeatmap, toggleHeatmap,
-    sim,
+    showLabels, toggleLabels,
   } = useSimStore()
-  const [dest, setDest] = useState<{ x: number; z: number; row: number; col: number; valid: boolean; reason?: string } | null>(null)
-  const [locations, setLocations] = useState<any[]>([])
-  const [deliveryOpen, setDeliveryOpen] = useState(false)
-  const [deliveryForm, setDeliveryForm] = useState<DeliveryFormState>({
-    cargo_name: "Electronics Carton",
-    cargo_type: "package",
-    quantity: 1,
-    weight: 1.0,
-    priority: 3,
-    destination_x: null,
-    destination_z: null,
-    destination_row: null,
-    destination_col: null,
-    destination_label: "DELIVERY-ZONE-01",
-    destination_method: "predefined",
-  })
+
+  const [locations, setLocations] = useState<WarehouseDestination[]>([])
+  const [inventoryFallback, setInventoryFallback] = useState<InventoryItem[]>([])
+  const [selectedItemId, setSelectedItemId] = useState("")
+  const [quantity, setQuantity] = useState(1)
+  const [priority, setPriority] = useState(3)
+  const [destination, setDestination] = useState<WarehouseDestination | null>(null)
   const [creating, setCreating] = useState(false)
-  const [lastCreated, setLastCreated] = useState<string | null>(null)
-  const [manual, setManual] = useState({ x: "", z: "", row: "", col: "" })
-  const [diagnostics, setDiagnostics] = useState<RobotDiagnostic[]>([])
-  const [diagOpen, setDiagOpen] = useState(false)
+  const [trackedTaskId, setTrackedTaskId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    listLocations().then(setLocations).catch(() => {})
+    listLocations().then((rows) => setLocations(rows || [])).catch(() => {})
+    listInventory().then((rows) => setInventoryFallback(rows || [])).catch(() => {})
   }, [])
 
-  const onConfirmDest = useCallback((e: CustomEvent) => {
-    const { x, z, row, col } = e.detail as any
-    setDest({ x, z, row, col, valid: true })
-    setDeliveryForm((f) => ({
-      ...f,
-      destination_x: x,
-      destination_z: z,
-      destination_row: row,
-      destination_col: col,
-      destination_label: `Grid(${row},${col})`,
-      destination_method: "manual",
-    }))
-    setDeliveryOpen(true)
-  }, [])
+  const inventory: InventoryItem[] = sim?.inventory?.length ? sim.inventory : inventoryFallback
+  const product = inventory.find((item) => item.item_id === selectedItemId) || inventory[0] || null
 
   useEffect(() => {
-    window.addEventListener("routara-destination-confirmed", onConfirmDest as any)
-    return () => window.removeEventListener("routara-destination-confirmed", onConfirmDest as any)
-  }, [onConfirmDest])
+    if (!selectedItemId && inventory.length > 0) setSelectedItemId(inventory[0].item_id)
+  }, [inventory, selectedItemId])
 
-  const selectLocation = (loc: any) => {
-    const { x, z } = loc
-    const row = loc.row ?? 2
-    const col = loc.col ?? 5
-    setDest({ x, z, row, col, valid: true })
-    setDeliveryForm((f) => ({
-      ...f,
-      destination_x: x,
-      destination_z: z,
-      destination_row: row,
-      destination_col: col,
-      destination_label: loc.label,
-      destination_method: "predefined",
-    }))
-    setDeliveryOpen(true)
+  const trackedTask = useMemo(
+    () => (trackedTaskId ? tasks.find((t) => t.task_id === trackedTaskId) || null : null),
+    [tasks, trackedTaskId]
+  )
+  const assignedRobot = useMemo(() => {
+    if (!trackedTask) return null
+    return (
+      robots.find((r) => r.robot_id === trackedTask.assigned_robot_id) ||
+      robots.find((r) => r.current_task_id === trackedTask.task_id) ||
+      null
+    )
+  }, [robots, trackedTask])
+
+  const routeLength = assignedRobot?.route?.length || 0
+  const routeIndex = assignedRobot?.route_index || 0
+  const progress = trackedTask?.status === "COMPLETED"
+    ? 100
+    : routeLength > 1
+      ? Math.round(Math.min(1, routeIndex / (routeLength - 1)) * 100)
+      : trackedTask?.status === "ASSIGNED"
+        ? 5
+        : 0
+
+  const bids = useMemo(
+    () => (trackedTaskId
+      ? (sim?.recent_events || []).filter((e) => e.task_id === trackedTaskId && /BID|ASSIGN|DISPATCH|HANDOFF/.test(e.event_type)).slice(-8)
+      : []),
+    [sim?.recent_events, trackedTaskId]
+  )
+
+  const events = (sim?.recent_events || []).slice(-60).reverse()
+  const selected = robots.find((r) => r.robot_id === selectedRobot)
+  const meta = CONNECTION_META[connectionState]
+  const collisionCount = Number(sim?.metrics?.collision_events || 0)
+  const activeTasks = tasks.filter((t) => !["COMPLETED", "CANCELLED"].includes(t.status))
+
+  const pickDestination = (dest: WarehouseDestination) => {
+    setDestination(dest)
+    setError(null)
   }
 
   const handleCreate = async () => {
+    if (!product) {
+      setError("No inventory is available from the backend.")
+      return
+    }
+    if (!destination) {
+      setError("Pick a delivery destination on the map or from the list.")
+      return
+    }
     setCreating(true)
+    setError(null)
     try {
-      const res = await createDelivery(deliveryForm)
-      setLastCreated(res.task_id)
-      setDeliveryOpen(false)
-      setDest(null)
-      navigate("/delivery")
+      const res = await createDelivery({
+        cargo_name: product.name,
+        cargo_type: product.category,
+        quantity,
+        weight: (product.weight_per_unit || 1) * quantity,
+        priority,
+        destination_x: destination.x,
+        destination_z: destination.z,
+        destination_row: destination.row,
+        destination_col: destination.col,
+        destination_label: destination.label,
+        destination_method: "predefined",
+        item_id: product.item_id,
+      })
+      setTrackedTaskId(res.task_id)
     } catch (e: any) {
-      alert("Failed to create delivery: " + e.message)
+      setError(e?.message || "Failed to create delivery")
     } finally {
       setCreating(false)
     }
   }
 
-  const selected = robots.find((r) => r.robot_id === selectedRobot)
-  const comms = (sim?.recent_events || []).slice(-45).reverse()
-  const collisionCount = Number(sim?.metrics?.collision_events || 0)
-  const commsColor = (type: string) => {
-    if (type.includes("COLLISION") || type.includes("FAIL")) return "text-rose-400"
-    if (type.includes("REDISTRIBUT") || type.includes("CANCEL")) return "text-amber-400"
-    if (type.includes("ASSIGNED") || type.includes("APPROV") || type.includes("COMPLETED")) return "text-emerald-400"
-    if (type.includes("BID") || type.includes("DISPATCH")) return "text-cyan-400"
-    return "text-gray-400"
-  }
-
-  const robotCardColor = (state: string) => {
-    switch (state) {
-      case "IDLE": return "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
-      case "MOVING_TO_PICKUP":
-      case "MOVING_TO_DELIVERY":
-      case "DELIVERING":
-      case "PICKING": return "bg-cyan-500/20 text-cyan-400 border border-cyan-500/30"
-      case "WAITING": return "bg-amber-500/20 text-amber-400 border border-amber-500/30"
-      case "CHARGING": return "bg-purple-500/20 text-purple-400 border border-purple-500/30"
-      case "FAILED":
-      case "OFFLINE": return "bg-rose-600/20 text-rose-400 border border-rose-600/30"
-      default: return "bg-gray-500/20 text-gray-400 border border-gray-500/30"
-    }
-  }
-
-  const stateTextColor = (state: string) => {
-    switch (state) {
-      case "IDLE": return "text-emerald-400"
-      case "MOVING_TO_PICKUP":
-      case "MOVING_TO_DELIVERY":
-      case "DELIVERING":
-      case "PICKING": return "text-cyan-400"
-      case "WAITING": return "text-amber-400"
-      case "CHARGING": return "text-purple-400"
-      case "FAILED":
-      case "OFFLINE": return "text-rose-400"
-      default: return "text-gray-400"
-    }
-  }
-
   return (
-    <div className="h-full w-full relative overflow-hidden bg-graphite">
-      {/* Full-screen warehouse canvas layer */}
-      <div className="layer-canvas">
-        <InteractiveWarehouse onDiagnostics={setDiagnostics} />
-      </div>
+    <div className="h-full w-full flex flex-col overflow-hidden bg-graphite">
+      <div className="flex-1 flex min-h-0">
+        {/* Map */}
+        <div className="flex-1 min-w-0 relative p-3">
+          <Warehouse2D
+            className="h-full w-full"
+            destinations={locations}
+            activeDestination={destination}
+            onPickDestination={pickDestination}
+          />
 
-      {/* Robot visibility diagnostic — every row comes from real backend telemetry. */}
-      <div className="absolute left-4 top-10 z-30 w-[22rem] max-w-[calc(100%-2rem)]">
-        <button
-          onClick={() => setDiagOpen((v) => !v)}
-          className="mb-1 flex items-center gap-2 rounded border border-steel/50 bg-graphite/90 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-gray-300 backdrop-blur-md hover:border-cyan-500/50"
-        >
-          <span className={`h-1.5 w-1.5 rounded-full ${diagnostics.length === 5 && diagnostics.every((d) => d.model === "ready") ? "bg-emerald-400" : "bg-amber-400"}`} />
-          Robot visibility ({diagnostics.filter((d) => d.visible).length}/{diagnostics.length || 5} on screen)
-          <span className="text-gray-500">{diagOpen ? "▾" : "▸"}</span>
-        </button>
-        {diagOpen && (
-          <div className="rounded-lg border border-steel/50 bg-graphite/95 p-2 backdrop-blur-md shadow-xl">
-            <div className="grid grid-cols-[1.1fr_0.9fr_0.7fr_1fr_0.8fr_0.9fr] gap-1 border-b border-steel/40 px-1 pb-1 text-[9px] uppercase tracking-wide text-gray-500">
-              <span>Robot</span><span>Model</span><span>Visible</span><span>World</span><span>Grid</span><span>State</span>
+          {/* Warehouse status overlay */}
+          <div className="pointer-events-none absolute left-5 top-5 z-20 flex flex-col gap-2">
+            <div className={`inline-flex w-fit items-center gap-2 rounded-lg border px-3 py-1.5 text-xs backdrop-blur ${meta.border}`}>
+              <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
+              <span className={meta.text}>{meta.label}</span>
+              <span className="text-gray-500">·</span>
+              <span className="font-mono text-gray-300">{robots.length}/5 robots</span>
+              {activeTasks.length > 0 && <span className="text-cyan-400">{activeTasks.length} active</span>}
             </div>
-            {diagnostics.length === 0 && (
-              <div className="px-1 py-2 text-[10px] text-gray-500">Waiting for the 3D scene…</div>
-            )}
-            {diagnostics.map((d) => (
-              <div key={d.robot_id} className="grid grid-cols-[1.1fr_0.9fr_0.7fr_1fr_0.8fr_0.9fr] items-center gap-1 px-1 py-1 font-mono text-[9px] text-gray-300">
-                <span className="flex items-center gap-1 font-sans font-semibold">
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: robotColor({ robot_id: d.robot_id }) }} />
-                  {d.robot_id}
-                </span>
-                <span className={d.model === "ready" ? "text-emerald-400" : "text-rose-400"}>{d.model}</span>
-                <span className={d.visible ? "text-emerald-400" : "text-amber-400"}>{d.visible ? "yes" : "no"}</span>
-                <span>{Number.isFinite(d.x) ? `${d.x.toFixed(1)}, ${d.z.toFixed(1)}` : "—"}</span>
-                <span>{d.row >= 0 ? `R${d.row} C${d.col}` : "—"}</span>
-                <span className="truncate">{d.state}</span>
-              </div>
-            ))}
+            <div className="inline-flex w-fit items-center gap-2 rounded-lg border border-steel/40 bg-graphite/85 px-3 py-1.5 text-[10px] text-gray-400 backdrop-blur">
+              <CircleDot size={12} className={collisionCount > 0 ? "text-amber-400" : "text-emerald-400"} />
+              {collisionCount} conflict{collisionCount === 1 ? "" : "s"} avoided
+              <span className="text-gray-600">·</span>
+              click a robot or a delivery marker
+            </div>
           </div>
-        )}
-      </div>
+        </div>
 
-      {/* Right control panel */}
-      <div className="absolute top-0 right-0 h-full w-full md:w-80 z-40 flex flex-col border-l border-steel/40 bg-graphite/90 backdrop-blur-md shadow-xl transform transition-transform duration-300">
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="flex items-center gap-2 mb-2">
-            <div className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
-            <span className="text-xs font-bold text-cyan-400 tracking-wider uppercase">Live Warehouse</span>
+        {/* Control panel */}
+        <aside className="w-[23rem] max-w-full shrink-0 overflow-y-auto border-l border-steel/40 bg-graphite/95 p-4 space-y-4">
+          <div className="flex items-center gap-2">
+            <div className={`h-2 w-2 rounded-full ${meta.dot}`} />
+            <span className="text-xs font-bold uppercase tracking-wider text-cyan-400">2D Operational Warehouse</span>
           </div>
 
-          <SectionTitle>Destination Selection</SectionTitle>
-          <div className="grid gap-2">
-            <Btn onClick={() => setDeliveryOpen(true)} full variant="primary" icon={<MapPin size={16} />}>
-              + New Delivery
-            </Btn>
-            <Divider label="Or pick predefined" />
-            <div className="grid grid-cols-2 gap-2">
-              {locations.map((loc) => (
-                <Btn key={loc.zone_id} onClick={() => selectLocation(loc)} variant="ghost" size="small" className="text-left">
-                  {loc.label}
-                </Btn>
-              ))}
+          <div className={`rounded-lg border p-3 ${meta.border}`}>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-gray-400">Backend link</span>
+              <span className={meta.text}>{meta.label}</span>
+            </div>
+            <div className="mt-1 font-mono text-[10px] text-gray-500">
+              REST {connected ? "reachable" : "unavailable"} · WebSocket {connected ? "live" : "offline"}
             </div>
           </div>
 
-          {dest && (
-            <Panel className="p-3 border border-cyan-500/40 bg-cyan-500/5">
-              <div className="flex items-center gap-2 mb-1">
-                <div className={`w-2 h-2 rounded-full ${dest.valid ? "bg-emerald-400" : "bg-rose-500"}`} />
-                <span className="text-xs font-medium">{dest.valid ? "Valid destination" : "Invalid destination"}</span>
-              </div>
-              <div className="text-xs text-gray-400 font-mono">
-                X {dest.x.toFixed(1)} · Z {dest.z.toFixed(1)} · Row {dest.row} · Col {dest.col}
-              </div>
-              {!dest.valid && dest.reason && <div className="text-[10px] text-rose-400 mt-1">{dest.reason}</div>}
-            </Panel>
-          )}
-
-          <SectionTitle>Fleet Status</SectionTitle>
-          <div className="grid gap-2">
-            {robots.map((r) => (
-              <div
-                key={r.robot_id}
-                onClick={() => setSelectedRobot(r.robot_id)}
-                className={`flex items-center gap-3 p-2 rounded-lg border cursor-pointer transition-colors hover:bg-steel/40 ${
-                  selectedRobot === r.robot_id ? "border-cyan-500 bg-cyan-500/10" : "border-steel/30 bg-black/20"
-                }`}
+          <SectionTitle>New Delivery</SectionTitle>
+          <Panel className="p-3 space-y-3">
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Inventory product</label>
+              <select
+                className="input-field w-full"
+                value={selectedItemId}
+                onChange={(e) => setSelectedItemId(e.target.value)}
+                disabled={inventory.length === 0}
               >
-                <div
-                  className="w-10 h-6 rounded bg-black/40 flex items-center justify-center text-[10px] font-bold border"
-                  style={{ color: robotColor(r), borderColor: `${robotColor(r)}66` }}
-                >
-                  {r.robot_id.replace("AMR-", "")}
+                {inventory.length === 0 && <option value="">Waiting for inventory…</option>}
+                {inventory.map((item) => (
+                  <option key={item.item_id} value={item.item_id}>
+                    {item.name} · {item.available} avail · {item.rack_id}
+                  </option>
+                ))}
+              </select>
+              {product && (
+                <div className="mt-1 flex items-center gap-2 text-[10px] text-gray-500">
+                  <Package size={11} />
+                  {product.item_id} · L{product.level} · {product.weight_per_unit} kg/unit
                 </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs font-medium text-gray-200 truncate">{r.robot_id}</div>
-                  <div className={`text-[10px] truncate ${stateTextColor(r.state)}`}>{r.state}</div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className={`w-2 h-2 rounded-full ${robotCardColor(r.state).split(" ")[0]}`} />
-                  <span className="text-[10px] text-gray-500 font-mono">B {r.battery.toFixed(0)}%</span>
-                </div>
-              </div>
-            ))}
-          </div>
+              )}
+            </div>
 
-          {selected && (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-gray-400">Quantity</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={quantity}
+                  onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full rounded-lg border border-steel/50 bg-graphite/60 px-3 py-2 text-sm text-gray-100 focus:border-cyan-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-gray-400">Priority</label>
+                <select
+                  className="input-field w-full"
+                  value={priority}
+                  onChange={(e) => setPriority(Number(e.target.value))}
+                >
+                  {[1, 2, 3, 4, 5].map((p) => <option key={p} value={p}>{p}</option>)}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Delivery destination</label>
+              <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${destination ? "border-cyan-500/50 bg-cyan-500/5 text-cyan-300" : "border-steel/50 bg-black/20 text-gray-500"}`}>
+                <MapPin size={13} />
+                {destination ? `${destination.label} · R${destination.row} C${destination.col}` : "Click a marker on the map"}
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-1.5">
+                {locations.map((loc) => (
+                  <button
+                    key={loc.zone_id || loc.label}
+                    onClick={() => pickDestination(loc)}
+                    className={`rounded border px-1.5 py-1 text-[10px] transition-colors ${
+                      destination?.row === loc.row && destination?.col === loc.col
+                        ? "border-cyan-500 bg-cyan-500/15 text-cyan-300"
+                        : "border-steel/40 bg-black/20 text-gray-400 hover:border-cyan-500/50 hover:text-white"
+                    }`}
+                  >
+                    {loc.label}
+                  </button>
+                ))}
+                {locations.length === 0 && <span className="text-[10px] text-gray-500">Loading backend locations…</span>}
+              </div>
+            </div>
+
+            {error && (
+              <div className="flex items-start gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-300">
+                <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                {error}
+              </div>
+            )}
+
+            <Btn onClick={handleCreate} full variant="primary" icon={<Plus size={16} />} disabled={creating || !product || !destination || !connected}>
+              {creating ? "Creating…" : "Confirm Delivery"}
+            </Btn>
+            <div className="text-center text-[10px] text-gray-500">
+              Robot assignment uses the backend bidding/allocation engine.
+            </div>
+          </Panel>
+
+          {trackedTask && (
             <>
-              <Divider label={`Selected · ${selected.robot_id}`} />
+              <SectionTitle>Live Delivery Progress</SectionTitle>
               <Panel className="p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white">{selected.robot_id}</span>
-                  <span className="text-[10px] font-mono text-cyan-400">{selected.state}</span>
+                  <span className="font-mono text-xs text-cyan-300">{trackedTask.task_id}</span>
+                  <span className={`text-[10px] font-semibold ${stateText(trackedTask.status)}`}>{trackedTask.status}</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="text-gray-500">Battery <span className="text-gray-300 font-mono">{selected.battery.toFixed(1)}%</span></div>
-                  <div className="text-gray-500">GRID <span className="text-gray-300 font-mono">R{selected.row} C{selected.col}</span></div>
-                  <div className="text-gray-500">Task <span className="text-gray-300 font-mono">{selected.current_task_id || "—"}</span></div>
-                  <div className="text-gray-500">Dist <span className="text-gray-300 font-mono">{selected.distance_travelled.toFixed(1)}m</span></div>
-                  <div className="text-gray-500">Comms <span className={selected.communication_status === "online" ? "text-emerald-400" : "text-rose-400"}>{selected.communication_status}</span></div>
-                  <div className="text-gray-500">Health <span className={selected.health === "healthy" ? "text-emerald-400" : "text-rose-400"}>{selected.health}</span></div>
+                <div className="text-[11px] text-gray-400">
+                  {trackedTask.cargo_name} ×{trackedTask.quantity} → {trackedTask.destination_label || `R${trackedTask.destination_row} C${trackedTask.destination_col}`}
                 </div>
-                {selected.delivery_label && (
-                  <div className="text-[11px] text-gray-400">Delivering to <span className="text-cyan-400 font-mono">{selected.delivery_label}</span></div>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <Truck size={12} className="text-gray-500" />
+                  {assignedRobot ? (
+                    <>
+                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: robotColor(assignedRobot) }} />
+                      <span className="font-mono text-gray-200">{assignedRobot.robot_id}</span>
+                      <span className={stateText(assignedRobot.state)}>{assignedRobot.state}</span>
+                    </>
+                  ) : (
+                    <span className="text-amber-400">awaiting robot bid…</span>
+                  )}
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-[10px] text-gray-500">
+                    <span>Route progress</span>
+                    <span className="font-mono text-gray-300">{progress}%</span>
+                  </div>
+                  <div className="h-2 overflow-hidden rounded-full bg-steel/40">
+                    <div className="h-full rounded-full bg-gradient-to-r from-cyan-500 to-emerald-400 transition-[width] duration-300" style={{ width: `${progress}%` }} />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 text-[10px] text-gray-500">
+                  <span>Pickup <span className="font-mono text-gray-300">R{trackedTask.pickup_row ?? "—"} C{trackedTask.pickup_col ?? "—"}</span></span>
+                  <span>Drop <span className="font-mono text-gray-300">R{trackedTask.destination_row ?? "—"} C{trackedTask.destination_col ?? "—"}</span></span>
+                  <span>ETA <span className="font-mono text-gray-300">{assignedRobot?.eta_seconds != null ? `${assignedRobot.eta_seconds.toFixed(0)}s` : "—"}</span></span>
+                  <span>Remaining <span className="font-mono text-gray-300">{assignedRobot?.remaining_distance != null ? `${assignedRobot.remaining_distance.toFixed(1)}m` : "—"}</span></span>
+                </div>
+
+                {bids.length > 0 && (
+                  <div className="max-h-24 space-y-0.5 overflow-y-auto rounded border border-steel/30 bg-black/30 p-1.5 font-mono text-[9px]">
+                    {bids.map((e, i) => (
+                      <div key={`${e.timestamp}-${i}`} className="leading-snug">
+                        <span className={eventColor(e.event_type)}>{e.event_type}</span>{" "}
+                        {e.robot_id && <span className="text-cyan-300">{e.robot_id}</span>}{" "}
+                        <span className="text-gray-500">{e.description}</span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </Panel>
             </>
           )}
 
-          <Divider label="Robot Communication" />
-          <div className="flex items-center justify-between text-[10px] text-gray-500">
-            <span>Peer-to-peer feed</span>
-            <span className={collisionCount > 0 ? "text-amber-400" : "text-emerald-400"}>
-              {collisionCount} conflict{collisionCount === 1 ? "" : "s"} avoided
-            </span>
+          <SectionTitle>Fleet Status</SectionTitle>
+          <div className="grid gap-2">
+            {robots.map((r) => (
+              <button
+                key={r.robot_id}
+                onClick={() => setSelectedRobot(r.robot_id)}
+                className={`flex items-center gap-3 rounded-lg border p-2 text-left transition-colors hover:bg-steel/30 ${
+                  selectedRobot === r.robot_id ? "border-cyan-500 bg-cyan-500/10" : "border-steel/30 bg-black/20"
+                }`}
+              >
+                <span className="flex h-7 w-9 items-center justify-center rounded border text-[10px] font-bold" style={{ color: robotColor(r), borderColor: `${robotColor(r)}66` }}>
+                  {r.robot_id.replace("AMR-", "")}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-xs font-medium text-gray-200">{r.robot_id}</span>
+                  <span className={`block truncate text-[10px] ${stateText(r.state)}`}>
+                    {r.state} · {r.direction || "—"} · {(r.actual_speed ?? r.speed ?? 0).toFixed(1)}
+                  </span>
+                </span>
+                <span className="shrink-0 text-right">
+                  <span className="block text-[10px] font-mono text-gray-400">{r.battery.toFixed(0)}%</span>
+                  <span className="mt-1 block h-1 w-12 overflow-hidden rounded bg-steel/50">
+                    <span className={`block h-full ${r.battery < 25 ? "bg-rose-500" : r.battery < 50 ? "bg-amber-400" : "bg-emerald-400"}`} style={{ width: `${Math.max(0, Math.min(100, r.battery))}%` }} />
+                  </span>
+                </span>
+              </button>
+            ))}
+            {robots.length === 0 && <div className="text-xs text-gray-500">Waiting for live robot telemetry…</div>}
           </div>
-          <div className="max-h-56 overflow-y-auto rounded-lg border border-steel/30 bg-black/30 p-2 space-y-1 font-mono text-[10px]">
-            {comms.map((e, i) => (
+
+          {selected && (
+            <>
+              <Divider label={`Selected · ${selected.robot_id}`} />
+              <Panel className="space-y-2 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-xs font-bold text-white">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: robotColor(selected) }} />
+                    {selected.robot_id}
+                  </span>
+                  <span className={`text-[10px] font-mono ${stateText(selected.state)}`}>{selected.state}</span>
+                </div>
+                <div className="text-[11px] text-gray-400">{selected.activity || selected.name}</div>
+                <RobotTelemetry robot={selected} />
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1 border-t border-steel/30 pt-2 text-[11px]">
+                  <span className="text-gray-500">Task</span>
+                  <span className="truncate text-right font-mono text-gray-300">{selected.current_task_id || "—"}</span>
+                  <span className="text-gray-500">Health</span>
+                  <span className={`text-right ${selected.health === "healthy" ? "text-emerald-400" : "text-rose-400"}`}>{selected.health}</span>
+                  <span className="text-gray-500">Comms</span>
+                  <span className={`text-right ${selected.communication_status === "online" ? "text-emerald-400" : "text-rose-400"}`}>{selected.communication_status}</span>
+                  <span className="text-gray-500">Completed</span>
+                  <span className="text-right font-mono text-gray-300">{selected.tasks_completed}</span>
+                </div>
+              </Panel>
+            </>
+          )}
+
+          <SectionTitle>Live Events</SectionTitle>
+          <div className="flex items-center justify-between text-[10px] text-gray-500">
+            <span className="flex items-center gap-1"><Radio size={11} /> Peer-to-peer feed</span>
+            <span className={collisionCount > 0 ? "text-amber-400" : "text-emerald-400"}>{collisionCount} conflict{collisionCount === 1 ? "" : "s"} avoided</span>
+          </div>
+          <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-steel/30 bg-black/30 p-2 font-mono text-[10px]">
+            {events.map((e, i) => (
               <div key={`${e.timestamp}-${i}`} className="leading-snug">
                 <span className="text-gray-600">[{new Date(e.timestamp).toLocaleTimeString()}]</span>{" "}
-                <span className={commsColor(e.event_type)}>{e.event_type}</span>{" "}
+                <span className={eventColor(e.event_type)}>{e.event_type}</span>{" "}
+                {e.robot_id && <span className="text-cyan-300">{e.robot_id}</span>}{" "}
                 <span className="text-gray-400">{e.description}</span>
               </div>
             ))}
-            {comms.length === 0 && <div className="text-gray-500">Waiting for robot traffic…</div>}
+            {events.length === 0 && <div className="text-gray-500">Waiting for robot traffic…</div>}
           </div>
 
-          <Divider label="Simulation" />
+          <Divider label="Map controls" />
           <div className="grid gap-2">
-            <Btn onClick={() => togglePaths()} variant="ghost" size="small">
-              {showPaths ? "Hide" : "Show"} Navigation Paths
+            <Btn onClick={togglePaths} variant="ghost" size="small" icon={<Waypoints size={14} />}>
+              {showPaths ? "Hide" : "Show"} navigation routes
             </Btn>
-            <Btn onClick={() => toggleLabels()} variant="ghost" size="small">
-              {showLabels ? "Hide" : "Show"} Robot Labels
+            <Btn onClick={toggleLabels} variant="ghost" size="small" icon={<BotIcon size={14} />}>
+              {showLabels ? "Hide" : "Show"} robot labels
             </Btn>
-            <Btn onClick={() => toggleHeatmap()} variant="ghost" size="small">
-              {showHeatmap ? "Hide" : "Show"} Heatmap
-            </Btn>
-          </div>
-
-          <div className="mt-3 flex items-center gap-2">
-            <span className="text-xs text-gray-400">Speed</span>
-            {[0.5, 1, 2, 4].map((v) => (
-              <Btn key={v} onClick={() => setSpeed(v)} size="small" variant={simSpeed === v ? "primary" : "ghost"}>
-                {v}x
-              </Btn>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Camera help + explicit orbit controls */}
-      <div className="absolute bottom-16 left-3 z-30">
-        <CameraButtons />
-      </div>
-      <div className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
-        <div className="rounded-full border border-steel/40 bg-graphite/85 backdrop-blur px-3 py-1 text-[10px] text-gray-400">
-          Drag or scroll to orbit 360° · Ctrl + scroll to zoom · Right-drag to pan
-        </div>
-      </div>
-
-      {/* Bottom control bar */}
-      <div className="absolute bottom-0 left-0 right-0 h-14 z-40 bg-graphite/90 backdrop-blur border-t border-steel/40 flex items-center justify-between px-6">
-        <div className="flex items-center gap-4">
-          <div className={`w-2 h-2 rounded-full ${connected ? "bg-emerald-400" : "bg-rose-500"} animate-pulse`} />
-          <span className="text-xs text-gray-400 font-mono">Backend: {connected ? "Connected" : "Disconnected"}</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <Btn onClick={() => navigate("/failure-lab")} icon={<ShieldAlert size={16} />}>
-            Failure Resilience Lab
-          </Btn>
-          <Btn variant="ghost" onClick={() => navigate("/fleet")} icon={<BotIcon size={16} />}>
-            Fleet Detail
-          </Btn>
-        </div>
-      </div>
-
-      {/* Delivery creation modal */}
-      <div className="fixed inset-0 z-50" aria-hidden={deliveryOpen ? "false" : "true"}>
-        {deliveryOpen && (
-          <>
-            <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setDeliveryOpen(false)} />
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[470px] bg-graphite-light border border-steel/50 rounded-2xl shadow-2xl p-6 flex flex-col gap-4 max-h-[85vh] overflow-y-auto">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                  <Plus size={22} className="text-cyan-400" /> New Delivery
-                </h3>
-                <Btn onClick={() => setDeliveryOpen(false)} size="small" variant="ghost">
-                  ✕
-                </Btn>
-              </div>
-              <Divider label="Manual destination selection required" />
-
-              <div className="grid gap-3">
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs text-gray-400 block mb-1">Cargo Name</label>
-                    <InputField value={deliveryForm.cargo_name} onChange={(e) => setDeliveryForm({ ...deliveryForm, cargo_name: e.target.value })} />
-                  </div>
-                  <div>
-                    <label className="text-xs text-gray-400 block mb-1">Cargo Type</label>
-                    <select className="input-field" value={deliveryForm.cargo_type} onChange={(e) => setDeliveryForm({ ...deliveryForm, cargo_type: e.target.value })}>
-                      <option>package</option>
-                      <option>pallet</option>
-                      <option>carton</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs text-gray-400 block mb-1">Quantity</label>
-                    <InputField type="number" value={deliveryForm.quantity} onChange={(e) => setDeliveryForm({ ...deliveryForm, quantity: Number(e.target.value) || 1 })} />
-                  </div>
-                  <div>
-                    <label className="text-xs text-gray-400 block mb-1">Priority</label>
-                    <select className="input-field" value={deliveryForm.priority} onChange={(e) => setDeliveryForm({ ...deliveryForm, priority: Number(e.target.value) })}>
-                      <option>1</option>
-                      <option>2</option>
-                      <option>3</option>
-                      <option>4</option>
-                      <option>5</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-xs text-gray-400 block mb-1">Weight (kg)</label>
-                    <InputField type="number" value={deliveryForm.weight} onChange={(e) => setDeliveryForm({ ...deliveryForm, weight: Number(e.target.value) || 1 })} />
-                  </div>
-                </div>
-
-                <div className="border border-steel/40 rounded-lg p-3 bg-black/30">
-                  <div className="text-xs font-bold text-gray-300 mb-2 uppercase tracking-wider">Delivery Destination</div>
-                  <div className="grid gap-2">
-                    <label className="flex items-center gap-2 cursor-pointer p-2 rounded border border-transparent hover:border-cyan-500/50 hover:bg-cyan-500/5">
-                      <input type="radio" name="destMethod" checked={deliveryForm.destination_method === "manual"} onChange={() => setDeliveryForm({ ...deliveryForm, destination_method: "manual" })} className="accent-cyan-500" />
-                      <span>Method A — Click in 3D Warehouse (active: {dest ? `${dest.row},${dest.col}` : "none"})</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer p-2 rounded border border-transparent hover:border-cyan-500/50 hover:bg-cyan-500/5">
-                      <input type="radio" name="destMethod" checked={deliveryForm.destination_method === "predefined"} onChange={() => setDeliveryForm({ ...deliveryForm, destination_method: "predefined" })} className="accent-cyan-500" />
-                      <span>Method B — Predefined Location</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer p-2 rounded border border-transparent hover:border-cyan-500/50 hover:bg-cyan-500/5">
-                      <input type="radio" name="destMethod" checked={deliveryForm.destination_method === "coordinates"} onChange={() => setDeliveryForm({ ...deliveryForm, destination_method: "coordinates" })} className="accent-cyan-500" />
-                      <span>Method C — Manual Coordinates</span>
-                    </label>
-                  </div>
-
-                  {deliveryForm.destination_method === "coordinates" && (
-                    <div className="mt-3 grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-xs text-gray-400 block mb-1">X</label>
-                        <InputField value={manual.x} onChange={(e) => { setManual({ ...manual, x: e.target.value }); setDeliveryForm({ ...deliveryForm, destination_x: Number(e.target.value) || null, destination_method: "coordinates" }) }} />
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-400 block mb-1">Z</label>
-                        <InputField value={manual.z} onChange={(e) => { setManual({ ...manual, z: e.target.value }); setDeliveryForm({ ...deliveryForm, destination_z: Number(e.target.value) || null, destination_method: "coordinates" }) }} />
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-400 block mb-1">Row</label>
-                        <InputField value={manual.row} onChange={(e) => { setManual({ ...manual, row: e.target.value }); setDeliveryForm({ ...deliveryForm, destination_row: Number(e.target.value) || null, destination_method: "coordinates" }) }} />
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-400 block mb-1">Col</label>
-                        <InputField value={manual.col} onChange={(e) => { setManual({ ...manual, col: e.target.value }); setDeliveryForm({ ...deliveryForm, destination_col: Number(e.target.value) || null, destination_method: "coordinates" }) }} />
-                      </div>
-                    </div>
-                  )}
-
-                  {deliveryForm.destination_method === "predefined" && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {locations.map((loc) => (
-                        <Btn key={loc.zone_id} onClick={() => selectLocation(loc)} size="small" variant={deliveryForm.destination_label === loc.label ? "primary" : "ghost"}>
-                          {loc.label}
-                        </Btn>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {lastCreated && (
-                  <div className="p-3 rounded border border-emerald-500/40 bg-emerald-500/10">
-                    <div className="text-xs text-emerald-400 font-mono mb-1">Created: {lastCreated}</div>
-                    <div className="text-xs text-gray-300">Robot auto-assigned via distributed bidding.</div>
-                  </div>
-                )}
-
-                <div className="pt-2 flex justify-end gap-2">
-                  <Btn onClick={() => setDeliveryOpen(false)} variant="ghost">Cancel</Btn>
-                  <Btn onClick={handleCreate} variant="primary" disabled={creating || !deliveryForm.destination_x || (deliveryForm.destination_method === "manual" && !dest)}>
-                    {creating ? "Creating..." : "Confirm Delivery"}
-                  </Btn>
-                </div>
-              </div>
+            <div className="flex items-center gap-2 pt-1">
+              <Gauge size={14} className="text-gray-500" />
+              <span className="text-xs text-gray-400">Speed</span>
+              {[0.5, 1, 2, 4].map((v) => (
+                <Btn key={v} onClick={() => setSpeed(v)} size="small" variant={simSpeed === v ? "primary" : "ghost"}>{v}x</Btn>
+              ))}
             </div>
-          </>
-        )}
+          </div>
+
+          <div className="flex gap-2 pt-1">
+            <Btn onClick={() => setSelectedRobot(null)} variant="ghost" size="small" icon={<CheckCircle2 size={14} />}>
+              Clear selection
+            </Btn>
+            <Btn onClick={() => setTrackedTaskId(null)} variant="ghost" size="small" disabled={!trackedTaskId}>
+              Stop tracking
+            </Btn>
+          </div>
+
+          <Divider label="Jump to" />
+          <div className="flex flex-wrap gap-2">
+            <Btn variant="ghost" size="small" icon={<ShieldAlert size={14} />} onClick={() => navigate("/failure-lab")}>Failure Lab</Btn>
+            <Btn variant="ghost" size="small" icon={<BotIcon size={14} />} onClick={() => navigate("/fleet")}>Fleet</Btn>
+          </div>
+        </aside>
       </div>
     </div>
   )

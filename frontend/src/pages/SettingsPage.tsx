@@ -18,7 +18,7 @@ export default function SettingsPage() {
               <Palette size={16} className="text-cyan-400" />
               <div>
                 <div className="text-sm text-gray-200">Theme</div>
-                <div className="text-xs text-gray-500">Light or dark UI chrome (the 3D warehouse stays industrial)</div>
+                <div className="text-xs text-gray-500">Light or dark UI chrome (the 2D warehouse stays industrial)</div>
               </div>
             </div>
             <div className="flex items-center gap-2">

@@ -61,7 +61,7 @@ D:\ROUTARA-3D\
 â”‚   â”‚   â”œâ”€â”€ components/Topbar.tsx
 â”‚   â”‚   â”œâ”€â”€ pages/                 # Overview, Warehouse, Fleet, Delivery, Tasks, Coordination,
 â”‚   â”‚   â”‚                          # Communication, Failure Lab, Scenario, Analytics, Logs, Settings
-â”‚   â”‚   â””â”€â”€ warehouse/WarehouseScene.tsx   # Photorealistic R3F warehouse + robots + paths
+â”‚   â”‚   â””â”€â”€ warehouse/Warehouse2D.tsx      # Lightweight SVG 2D warehouse + live robots + routes
 â”‚   â”œâ”€â”€ index.html
 â”‚   â”œâ”€â”€ package.json
 â”‚   â”œâ”€â”€ vite.config.ts

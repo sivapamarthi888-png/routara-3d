@@ -519,7 +519,7 @@ class SimulationEngine:
                 "pickup_z": None,
                 "pickup_rack_id": None,
                 "pickup_level": None,
-                "item_id": None,
+                "item_id": delivery.get("item_id"),
                 "assigned_robot_id": None,
                 "last_robot_id": None,
                 "created_at": now_iso(),
@@ -586,6 +586,16 @@ class SimulationEngine:
         """Find best inventory location for the cargo. Returns pickup details or None."""
         db = SessionLocal()
         try:
+            # Operator selected a specific product: honour it when it still has
+            # enough stock, otherwise fall through to the normal allocation.
+            preferred_id = task.get("item_id")
+            if preferred_id:
+                item = db.query(InventoryItem).filter(
+                    InventoryItem.item_id == preferred_id,
+                    InventoryItem.available >= task["quantity"],
+                ).first()
+                if item is not None:
+                    return self._inventory_payload(item)
             items = db.query(InventoryItem).filter(
                 InventoryItem.available >= task["quantity"],
                 InventoryItem.category == task.get("cargo_type", "package"),
@@ -608,22 +618,26 @@ class SimulationEngine:
                         best = item
             if best is None:
                 best = items[0]
-            return {
-                "item_id": best.item_id,
-                "name": best.name,
-                "rack_id": best.rack_id,
-                "level": best.level,
-                # NOTE: deliberately not "quantity" -- task.update(inv) would
-                # overwrite the delivery quantity with the stock level.
-                "available_quantity": best.available,
-                "weight_per_unit": best.weight_per_unit,
-                "pickup_row": best.grid_row,
-                "pickup_col": best.grid_col,
-                "pickup_x": best.x,
-                "pickup_z": best.z,
-            }
+            return self._inventory_payload(best)
         finally:
             db.close()
+
+    @staticmethod
+    def _inventory_payload(best: InventoryItem) -> Dict[str, Any]:
+        return {
+            "item_id": best.item_id,
+            "name": best.name,
+            "rack_id": best.rack_id,
+            "level": best.level,
+            # NOTE: deliberately not "quantity" -- task.update(inv) would
+            # overwrite the delivery quantity with the stock level.
+            "available_quantity": best.available,
+            "weight_per_unit": best.weight_per_unit,
+            "pickup_row": best.grid_row,
+            "pickup_col": best.grid_col,
+            "pickup_x": best.x,
+            "pickup_z": best.z,
+        }
 
     # ---------------- task lifecycle ----------------
     def _process_pending_tasks(self) -> None:
