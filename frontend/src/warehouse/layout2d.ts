@@ -6,13 +6,13 @@
  */
 
 export const GRID_ROWS = 30
-export const GRID_COLS = 30
+export const GRID_COLS = 45
 export const CELL_PX = 40
 export const GRID_PX = GRID_ROWS * CELL_PX
-export const WORLD_MIN = -30
-export const WORLD_MAX = 30
+export const WORLD_MIN = -45
+export const WORLD_MAX = 45
 
-export type ZoneKind = "pickup" | "delivery" | "charging" | "loading" | "restricted" | "staging"
+export type ZoneKind = "pickup" | "delivery" | "charging" | "buffer" | "restricted" | "staging"
 
 export interface LayoutRect {
   rowMin: number
@@ -56,7 +56,7 @@ export function rectPx(rect: LayoutRect) {
   }
 }
 
-/** Four rack blocks, split by the horizontal cross-aisle (rows 13-15). */
+/** Six rack blocks, split by the horizontal cross-aisle (rows 13-15). */
 export const RACK_BLOCKS: Array<{ id: string; rect: LayoutRect }> = [
   { id: "A-01", rect: { rowMin: 4, rowMax: 12, colMin: 2, colMax: 6 } },
   { id: "A-02", rect: { rowMin: 16, rowMax: 24, colMin: 2, colMax: 6 } },
@@ -66,11 +66,15 @@ export const RACK_BLOCKS: Array<{ id: string; rect: LayoutRect }> = [
   { id: "C-02", rect: { rowMin: 16, rowMax: 24, colMin: 16, colMax: 20 } },
   { id: "D-01", rect: { rowMin: 4, rowMax: 12, colMin: 23, colMax: 27 } },
   { id: "D-02", rect: { rowMin: 16, rowMax: 24, colMin: 23, colMax: 27 } },
+  { id: "E-01", rect: { rowMin: 4, rowMax: 12, colMin: 30, colMax: 34 } },
+  { id: "E-02", rect: { rowMin: 16, rowMax: 24, colMin: 30, colMax: 34 } },
+  { id: "F-01", rect: { rowMin: 4, rowMax: 12, colMin: 37, colMax: 41 } },
+  { id: "F-02", rect: { rowMin: 16, rowMax: 24, colMin: 37, colMax: 41 } },
 ]
 
 /** Steel support columns in the vertical aisles. */
 export const SUPPORT_COLUMNS: Array<{ row: number; col: number }> = [6, 12, 18].flatMap((row) =>
-  [7, 14, 21].map((col) => ({ row, col }))
+  [7, 14, 21, 28, 35].map((col) => ({ row, col }))
 )
 
 /** Visual zone rectangles from the backend grid definition. */
@@ -78,8 +82,8 @@ export const LAYOUT_ZONES: LayoutZone[] = [
   { id: "PACKING-ZONE", label: "PACKING", kind: "pickup", rowMin: 26, rowMax: 28, colMin: 2, colMax: 7, labelRow: 25, labelCol: 4 },
   { id: "DISPATCH-ZONE", label: "DISPATCH", kind: "delivery", rowMin: 26, rowMax: 28, colMin: 23, colMax: 28, labelRow: 25, labelCol: 25 },
   { id: "CHARGING-ZONE", label: "CHARGING", kind: "charging", rowMin: 27, rowMax: 28, colMin: 12, colMax: 15, labelRow: 25, labelCol: 13 },
-  { id: "LOADING-DOCK-01", label: "LOADING", kind: "loading", rowMin: 12, rowMax: 17, colMin: 0, colMax: 2, labelRow: 14, labelCol: 1 },
-  { id: "LOADING-DOCK-02", label: "LOADING", kind: "loading", rowMin: 12, rowMax: 17, colMin: 27, colMax: 29, labelRow: 14, labelCol: 28 },
+  { id: "BUFFER-LEFT", label: "BUFFER", kind: "buffer", rowMin: 25, rowMax: 28, colMin: 1, colMax: 2, labelRow: 24, labelCol: 1 },
+  { id: "BUFFER-RIGHT", label: "BUFFER", kind: "buffer", rowMin: 25, rowMax: 28, colMin: 41, colMax: 42, labelRow: 24, labelCol: 41 },
   { id: "RESTRICTED-HV", label: "RESTRICTED", kind: "restricted", rowMin: 2, rowMax: 4, colMin: 2, colMax: 4 },
 ]
 
@@ -92,7 +96,7 @@ export const ZONE_STYLE: Record<ZoneKind, { fill: string; stroke: string; text: 
   pickup: { fill: "rgba(16,185,129,0.10)", stroke: "rgba(16,185,129,0.45)", text: "#34d399" },
   delivery: { fill: "rgba(0,212,255,0.10)", stroke: "rgba(0,212,255,0.45)", text: "#22d3ee" },
   charging: { fill: "rgba(168,85,247,0.12)", stroke: "rgba(168,85,247,0.50)", text: "#c084fc" },
-  loading: { fill: "rgba(148,163,184,0.10)", stroke: "rgba(148,163,184,0.35)", text: "#94a3b8" },
+  buffer: { fill: "rgba(245,158,11,0.12)", stroke: "rgba(245,158,11,0.50)", text: "#fbbf24" },
   restricted: { fill: "rgba(239,68,68,0.12)", stroke: "rgba(239,68,68,0.45)", text: "#f87171" },
   staging: { fill: "rgba(245,158,11,0.06)", stroke: "rgba(245,158,11,0.28)", text: "#fbbf24" },
 }

@@ -1,9 +1,9 @@
 """Warehouse navigation grid and layout definition.
 
-30 x 30 cells. Each cell represents a navigable floor position.
+45 x 30 cells. Each cell represents a navigable floor position.
 3D world coordinates <-> grid cell conversion is handled here.
 
-Layout design (rows x cols = 30 x 30):
+Layout design (rows x cols = 30 x 45):
   - Perimeter walls at row 0, row 29, col 0, col 29.
   - Four rack blocks separated by clear vertical aisles.
   - One horizontal cross-aisle across the middle.
@@ -48,7 +48,7 @@ class RackDef:
 
 
 class WarehouseGrid:
-    def __init__(self, rows: int = 30, cols: int = 30, cell_size: float = 2.0):
+    def __init__(self, rows: int = 30, cols: int = 45, cell_size: float = 2.0):
         self.rows = rows
         self.cols = cols
         self.cell_size = cell_size
@@ -120,12 +120,14 @@ class WarehouseGrid:
             self.obstacles.add((r, 0))
             self.obstacles.add((r, cols - 1))
 
-        # Four vertical rack blocks, separated by aisles (cols 7-8, 14-15, 21-22)
+        # Six vertical rack blocks, separated by two-column aisles.
         rack_blocks = [
             ("RACK-A", 2, 6),   # cols 2-6
             ("RACK-B", 9, 13),  # cols 9-13
             ("RACK-C", 16, 20), # cols 16-20
             ("RACK-D", 23, 27), # cols 23-27
+            ("RACK-E", 30, 34), # cols 30-34
+            ("RACK-F", 37, 41), # cols 37-41
         ]
         for block_id, c0, c1 in rack_blocks:
             # each block has a front half (rows 4-12) and back half (rows 16-24)
@@ -135,7 +137,7 @@ class WarehouseGrid:
 
         # Interior steel support columns in aisles (sparse)
         for r in range(6, 24, 6):
-            for c in (7, 14, 21):
+            for c in (7, 14, 21, 28, 35):
                 if (r, c) not in self.obstacles:
                     self.obstacles.add((r, c))
 
@@ -164,11 +166,11 @@ class WarehouseGrid:
         self._add_zone(ZoneDef("DISPATCH-ZONE", "delivery", "Dispatch Zone", 26.0, 24.0, 8.0, 6.0,
                                26, 28, 23, 28, is_navigable=True))
 
-        # Loading docks (far left / far right edges, restricted - not navigable as destinations mid-aisle)
-        self._add_zone(ZoneDef("LOADING-DOCK-01", "loading", "Loading Dock 01", -44.0, 0.0, 8.0, 10.0,
-                               12, 17, 0, 2, is_navigable=False))
-        self._add_zone(ZoneDef("LOADING-DOCK-02", "loading", "Loading Dock 02", 44.0, 0.0, 8.0, 10.0,
-                               12, 17, 27, 29, is_navigable=False))
+        # Buffer zones at the far left/right. Robots wait here after delivery.
+        self._add_zone(ZoneDef("BUFFER-LEFT", "buffer", "Left Buffer", -43.0, 25.0, 6.0, 6.0,
+                               25, 28, 1, 2, is_navigable=True))
+        self._add_zone(ZoneDef("BUFFER-RIGHT", "buffer", "Right Buffer", 40.0, 25.0, 6.0, 6.0,
+                               25, 28, 41, 42, is_navigable=True))
 
         # Restricted zone (high voltage) - off the aisles
         self._add_zone(ZoneDef("RESTRICTED-HV", "restricted", "Restricted - High Voltage", -38.0, -30.0, 6.0, 6.0,
@@ -176,22 +178,24 @@ class WarehouseGrid:
 
         # Charging station coordinates (world + grid)
         self.charging_stations = [
-            {"station_id": "CS-01", "x": -4.0, "z": 27.0, "grid_row": 27, "grid_col": 13},
-            {"station_id": "CS-02", "x": 0.0, "z": 27.0, "grid_row": 27, "grid_col": 14},
+            {"station_id": "CS-01", "x": -17.0, "z": 25.0, "grid_row": 27, "grid_col": 13},
+            {"station_id": "CS-02", "x": -15.0, "z": 25.0, "grid_row": 27, "grid_col": 14},
         ]
 
         # Delivery zone destination list (valid unloading locations) - world coords
         # These are the exact centres of the navigable grid cells, so clicking a
         # zone marker in the 3D scene always resolves back to the same (row, col).
         self.delivery_zones = [
-            {"zone_id": "DELIVERY-ZONE-01", "x": -19.0, "z": -25.0, "row": 2, "col": 5, "label": "DELIVERY-ZONE-01"},
-            {"zone_id": "DELIVERY-ZONE-02", "x": -7.0, "z": -25.0, "row": 2, "col": 11, "label": "DELIVERY-ZONE-02"},
-            {"zone_id": "DELIVERY-ZONE-03", "x": 7.0, "z": -25.0, "row": 2, "col": 18, "label": "DELIVERY-ZONE-03"},
-            {"zone_id": "DELIVERY-ZONE-04", "x": 21.0, "z": -25.0, "row": 2, "col": 25, "label": "DELIVERY-ZONE-04"},
+            {"zone_id": "DELIVERY-ZONE-01", "x": -34.0, "z": -25.0, "row": 2, "col": 5, "label": "DELIVERY-ZONE-01"},
+            {"zone_id": "DELIVERY-ZONE-02", "x": -22.0, "z": -25.0, "row": 2, "col": 11, "label": "DELIVERY-ZONE-02"},
+            {"zone_id": "DELIVERY-ZONE-03", "x": -8.0, "z": -25.0, "row": 2, "col": 18, "label": "DELIVERY-ZONE-03"},
+            {"zone_id": "DELIVERY-ZONE-04", "x": 6.0, "z": -25.0, "row": 2, "col": 25, "label": "DELIVERY-ZONE-04"},
+            {"zone_id": "DELIVERY-ZONE-05", "x": 20.0, "z": -25.0, "row": 2, "col": 32, "label": "DELIVERY-ZONE-05"},
+            {"zone_id": "DELIVERY-ZONE-06", "x": 34.0, "z": -25.0, "row": 2, "col": 39, "label": "DELIVERY-ZONE-06"},
             {"zone_id": "PACKING-ZONE", "x": -21.0, "z": 25.0, "row": 27, "col": 4, "label": "PACKING-ZONE"},
             {"zone_id": "DISPATCH-ZONE", "x": 21.0, "z": 25.0, "row": 27, "col": 25, "label": "DISPATCH-ZONE"},
-            {"zone_id": "LOADING-DOCK-01", "x": -27.0, "z": -1.0, "row": 14, "col": 1, "label": "LOADING-DOCK-01"},
-            {"zone_id": "LOADING-DOCK-02", "x": 27.0, "z": -1.0, "row": 14, "col": 28, "label": "LOADING-DOCK-02"},
+            {"zone_id": "BUFFER-LEFT", "x": -41.0, "z": 25.0, "row": 27, "col": 1, "label": "BUFFER-LEFT"},
+            {"zone_id": "BUFFER-RIGHT", "x": 41.0, "z": 25.0, "row": 27, "col": 42, "label": "BUFFER-RIGHT"},
         ]
 
         # Pickup zones

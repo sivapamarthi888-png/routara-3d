@@ -189,7 +189,7 @@ export default function Warehouse2D({
                 fill={style.fill}
                 stroke={style.stroke}
                 strokeWidth={1.4}
-                strokeDasharray={zone.kind === "restricted" || zone.kind === "loading" ? "6 5" : undefined}
+                strokeDasharray={zone.kind === "restricted" || zone.kind === "buffer" ? "6 5" : undefined}
               />
               {label && showZoneLabel && (
                 <text

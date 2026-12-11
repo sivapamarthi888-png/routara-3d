@@ -881,6 +881,21 @@ class SimulationEngine:
 
         task = self.tasks[task_id]
 
+        # Completion is reported immediately, but the robot remains occupied
+        # until it physically reaches its side-specific buffer (or charger).
+        if task["status"] == "COMPLETED" and agent.state == "RETURNING_TO_BUFFER":
+            if agent.has_route():
+                self._move_along_route(agent)
+                return
+            if agent.needs_charging():
+                self._send_to_charging(agent)
+                return
+            agent.current_task_id = None
+            agent.set_state("IDLE")
+            self._log_event("BUFFER_REACHED", robot_id=agent.robot_id, task_id=task_id,
+                            description=f"{agent.robot_id} reached its post-delivery buffer and is available")
+            return
+
         if task.get("multi_assignment"):
             # The higher-priority robot owns the delivery lifecycle. The second
             # robot still receives the same task and moves on its real route,
@@ -1026,20 +1041,26 @@ class SimulationEngine:
         task["completed_at"] = now_iso()
         agent.cargo_id = None
         agent.cargo_quantity = 0
-        agent.current_task_id = None
         agent.pickup_row = agent.pickup_col = None
         agent.delivery_row = agent.delivery_col = None
         agent.delivery_label = None
         agent.tasks_completed += 1
-        agent.clear_route()
-        agent.set_state("IDLE")
+        # Robots on racks A-C return to the left buffer; D-F return right.
+        # Keep the task attached until arrival so UI status and assignment
+        # availability reflect the actual movement.
+        buffer_cell = (27, 1) if int(task.get("pickup_col", 0)) <= 21 else (27, 42)
+        route = astar((agent.row, agent.col), buffer_cell,
+                      self.grid.rows, self.grid.cols, self.grid.obstacles) or []
+        agent.assign_route(route, int(time.time() * 10))
+        agent.set_state("RETURNING_TO_BUFFER")
         # release reservations
         self.reservation_table.release_all_for_robot(agent.robot_id)
         self._log_event("DELIVERY_COMPLETED", robot_id=agent.robot_id, task_id=task_id,
                         description=f"{agent.robot_id} completed delivery {task_id}")
         self._scenario_log_for_task(
             task_id,
-            f"Delivery {task_id} completed by {agent.robot_id}; product delivered",
+            f"Delivery {task_id} completed by {agent.robot_id}; returning to "
+            f"{'left' if buffer_cell[1] == 1 else 'right'} buffer",
             "success",
         )
         if self._is_centralized_scenario() and not task.get("duplicate_assignment"):

@@ -24,7 +24,7 @@ import { FLEET_IDS, robotColor, robotStatusColor } from "@/lib/robotVisuals"
 
 // ---------- Grid / world conversion (must match backend app/simulation/grid.py) ----------
 export const GRID_ROWS = 30
-export const GRID_COLS = 30
+export const GRID_COLS = 45
 export const CELL = 2.0
 export const WAREHOUSE_SIZE = GRID_COLS * CELL // 60
 const ORIGIN_X = -(GRID_COLS * CELL) / 2.0 // -30
@@ -47,13 +47,15 @@ const RACK_COLUMN_RANGES: Array<[number, number]> = [
   [9, 13],
   [16, 20],
   [23, 27],
+  [30, 34],
+  [37, 41],
 ]
 const RACK_ROW_RANGES: Array<[number, number]> = [
   [4, 12],
   [16, 24],
 ]
 
-const AISLE_CENTERS_X = [7.5, 14.5, 21.5].map((c) => ORIGIN_X + c * CELL)
+const AISLE_CENTERS_X = [7.5, 14.5, 21.5, 28.5, 35.5].map((c) => ORIGIN_X + c * CELL)
 const CROSS_AISLE_Z = ORIGIN_Z + 14.5 * CELL
 
 // ---------- Procedural textures (no network assets) ----------
@@ -494,7 +496,7 @@ function Zones({ zones }: { zones: Zone[] }) {
     <group>
       {zones.map((z) => {
         const isDelivery = z.zone_id.startsWith("DELIVERY")
-        const color = isDelivery ? "#00d4ff" : z.zone_id.includes("CHARGING") ? "#a855f7" : z.zone_id.includes("RESTRICTED") || z.zone_id.includes("LOADING") ? "#ef4444" : "#10b981"
+      const color = isDelivery ? "#00d4ff" : z.zone_id.includes("CHARGING") ? "#a855f7" : z.zone_id.includes("RESTRICTED") ? "#ef4444" : z.zone_id.includes("BUFFER") ? "#f59e0b" : "#10b981"
         // Some backend zone coords sit outside the 60x60 floor (e.g. loading docks at x=±44).
         const x = Math.max(-27, Math.min(27, z.x))
         const zz = Math.max(-27, Math.min(27, z.z))

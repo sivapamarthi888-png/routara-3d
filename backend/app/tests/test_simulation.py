@@ -36,7 +36,7 @@ from app.services.simulation_engine import SimulationEngine
 
 def test_grid_dimensions():
     g = WarehouseGrid()
-    assert g.rows == 30 and g.cols == 30
+    assert g.rows == 30 and g.cols == 45
     assert len(g.navigable) > 0
     assert len(g.obstacles) > 0
 
@@ -556,7 +556,8 @@ def test_centralized_normal_assigns_one_robot_and_completes():
         assert snapshot["delivery_result"] == "Completed"
         assert task["assigned_robot_ids"] == [snapshot["assigned_robots"][0]]
         busy = [a for a in eng.agents.values() if a.current_task_id == task_id]
-        assert busy == []
+        assert len(busy) == 1
+        assert busy[0].state == "RETURNING_TO_BUFFER"
     finally:
         eng.stop()
         eng.reset()
