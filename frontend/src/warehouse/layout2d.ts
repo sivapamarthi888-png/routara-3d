@@ -88,8 +88,8 @@ export const LAYOUT_ZONES: LayoutZone[] = [
 ]
 
 export const CHARGING_STATIONS: Array<{ id: string; row: number; col: number }> = [
-  { id: "CS-01", row: 27, col: 13 },
-  { id: "CS-02", row: 27, col: 14 },
+  { id: "CS-01", row: 13, col: 21 },
+  { id: "CS-02", row: 13, col: 22 },
 ]
 
 export const ZONE_STYLE: Record<ZoneKind, { fill: string; stroke: string; text: string }> = {

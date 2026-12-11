@@ -147,8 +147,8 @@ class WarehouseGrid:
                                26, 28, 2, 27, is_navigable=True))
 
         # Charging zone (front center)
-        self._add_zone(ZoneDef("CHARGING-ZONE", "charging", "Charging Zone", -4.0, 27.0, 6.0, 4.0,
-                               27, 28, 12, 15, is_navigable=True))
+        self._add_zone(ZoneDef("CHARGING-ZONE", "charging", "Charging Zone", 0.0, -1.0, 6.0, 4.0,
+                               13, 14, 21, 22, is_navigable=True))
 
         # Delivery zones in the back aisle (row 2), one per rack block aisle
         self._add_zone(ZoneDef("DELIVERY-ZONE-01", "delivery", "Delivery Zone 01", -22.0, -26.0, 6.0, 4.0,
@@ -178,8 +178,8 @@ class WarehouseGrid:
 
         # Charging station coordinates (world + grid)
         self.charging_stations = [
-            {"station_id": "CS-01", "x": -17.0, "z": 25.0, "grid_row": 27, "grid_col": 13},
-            {"station_id": "CS-02", "x": -15.0, "z": 25.0, "grid_row": 27, "grid_col": 14},
+            {"station_id": "CS-01", "x": 0.0, "z": -1.0, "grid_row": 13, "grid_col": 21},
+            {"station_id": "CS-02", "x": 2.0, "z": -1.0, "grid_row": 13, "grid_col": 22},
         ]
 
         # Delivery zone destination list (valid unloading locations) - world coords
@@ -190,10 +190,6 @@ class WarehouseGrid:
             {"zone_id": "DELIVERY-ZONE-02", "x": -22.0, "z": -25.0, "row": 2, "col": 11, "label": "DELIVERY-ZONE-02"},
             {"zone_id": "DELIVERY-ZONE-03", "x": -8.0, "z": -25.0, "row": 2, "col": 18, "label": "DELIVERY-ZONE-03"},
             {"zone_id": "DELIVERY-ZONE-04", "x": 6.0, "z": -25.0, "row": 2, "col": 25, "label": "DELIVERY-ZONE-04"},
-            {"zone_id": "DELIVERY-ZONE-05", "x": 20.0, "z": -25.0, "row": 2, "col": 32, "label": "DELIVERY-ZONE-05"},
-            {"zone_id": "DELIVERY-ZONE-06", "x": 34.0, "z": -25.0, "row": 2, "col": 39, "label": "DELIVERY-ZONE-06"},
-            {"zone_id": "PACKING-ZONE", "x": -21.0, "z": 25.0, "row": 27, "col": 4, "label": "PACKING-ZONE"},
-            {"zone_id": "DISPATCH-ZONE", "x": 21.0, "z": 25.0, "row": 27, "col": 25, "label": "DISPATCH-ZONE"},
         ]
 
         # Pickup zones
@@ -201,6 +197,8 @@ class WarehouseGrid:
             {"zone_id": "PICKUP-ZONE", "x": 0.0, "z": 26.0, "row": 27, "col": 14, "label": "PICKUP-ZONE"},
             {"zone_id": "PACKING-ZONE", "x": -26.0, "z": 24.0, "row": 27, "col": 4, "label": "PACKING-ZONE"},
         ]
+        self.dispatch_zone = {"zone_id": "DISPATCH-ZONE", "x": 0.0, "z": 25.0, "row": 27, "col": 25, "label": "DISPATCH-ZONE"}
+        self.dispatch_zone["x"], self.dispatch_zone["z"] = self.grid_to_world(27, 25)
         for location in self.delivery_zones + self.pickup_zones:
             location["x"], location["z"] = self.grid_to_world(location["row"], location["col"])
 
@@ -211,7 +209,7 @@ class WarehouseGrid:
                     self.navigable.add((r, c))
 
     def get_valid_destinations(self) -> List[Dict]:
-        return [z for z in self.delivery_zones if self.is_navigable_cell(z["row"], z["col"])]
+        return [*self.delivery_zones, self.dispatch_zone]
 
     def validate_destination(self, row: int, col: int) -> Dict:
         """Validate whether a grid cell is a legal delivery destination."""

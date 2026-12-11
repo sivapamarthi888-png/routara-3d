@@ -46,7 +46,18 @@ function Shell() {
   }, [])
 
   useEffect(() => {
-    if (!connected) return
+    let active = true
+    const refresh = () => {
+      simState().then((s) => {
+        if (active) setState(s)
+      }).catch(() => {})
+    }
+    refresh()
+    const timer = window.setInterval(refresh, connected ? 5000 : 2500)
+    if (!connected) return () => {
+      active = false
+      window.clearInterval(timer)
+    }
     // First connect: pull a snapshot, then auto-start the decentralized fleet
     // only if the backend is idle (never disturb a running experiment).
     simState()
@@ -55,6 +66,10 @@ function Shell() {
         if (!s.running) return simStart("DECENTRALIZED").catch(() => {})
       })
       .catch(() => {})
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
   }, [connected, setState])
 
   return (

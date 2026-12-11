@@ -159,10 +159,16 @@ export function sendWS(msg: any): void {
 }
 
 async function request(path: string, opts: RequestInit = {}): Promise<any> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json", ...opts.headers },
-    ...opts,
-  })
+  let res: Response
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      headers: { "Content-Type": "application/json", ...opts.headers },
+      ...opts,
+    })
+  } catch (error) {
+    useSimStore.getState().setConnectionState("reconnecting")
+    throw error
+  }
   if (!res.ok) {
     const text = await res.text().catch(() => "")
     throw new Error(text || `Request failed ${res.status}`)
