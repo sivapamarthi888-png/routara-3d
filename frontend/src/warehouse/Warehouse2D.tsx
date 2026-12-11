@@ -181,6 +181,7 @@ export default function Warehouse2D({
           const box = rectPx(zone)
           const style = ZONE_STYLE[zone.kind]
           const label = zone.labelRow != null && zone.labelCol != null ? cellToSvg(zone.labelRow, zone.labelCol) : null
+          const showZoneLabel = zone.id !== "PACKING-ZONE" && zone.id !== "DISPATCH-ZONE"
           return (
             <g key={zone.id} opacity={zone.subtle ? 0.7 : 1}>
               <rect
@@ -194,7 +195,7 @@ export default function Warehouse2D({
                 strokeWidth={1.4}
                 strokeDasharray={zone.kind === "restricted" || zone.kind === "loading" ? "6 5" : undefined}
               />
-              {label && (
+              {label && showZoneLabel && (
                 <text
                   x={label.sx}
                   y={label.sy}
@@ -233,9 +234,9 @@ export default function Warehouse2D({
               <title>{location.label}</title>
               <circle cx={sx} cy={sy} r={markerSize} fill={active ? "rgba(251,191,36,0.45)" : "rgba(251,191,36,0.16)"} stroke="#fbbf24" strokeWidth={active ? 3 : 1.5} />
               <path d={`M ${sx - 5} ${sy} L ${sx} ${sy - 5} L ${sx + 5} ${sy} L ${sx} ${sy + 5} Z`} fill="#fde68a" />
-              <text x={sx} y={sy - markerSize - 5} textAnchor="middle" fontSize={compact ? 9 : 11} fontWeight={700} fill="#fde68a" style={{ paintOrder: "stroke", stroke: "#0d1117", strokeWidth: 3 }}>
+              {active && <text x={sx} y={sy - markerSize - 5} textAnchor="middle" fontSize={compact ? 9 : 11} fontWeight={700} fill="#fde68a" style={{ paintOrder: "stroke", stroke: "#0d1117", strokeWidth: 3 }}>
                 {mapLabel}
-              </text>
+              </text>}
             </g>
           )
         })}
@@ -250,9 +251,10 @@ export default function Warehouse2D({
               onClick={() => onPickDestination?.(destination)}
               style={{ cursor: onPickDestination ? "pointer" : "default" }}
             >
+              <title>{destination.label}</title>
               <circle cx={sx} cy={sy} r={markerSize} fill={isActive ? "rgba(0,212,255,0.45)" : "rgba(0,212,255,0.14)"} stroke="#00d4ff" strokeWidth={isActive ? 3 : 1.5} />
               <circle cx={sx} cy={sy} r={3} fill="#67e8f9" />
-              <text
+              {destination.label !== "PACKING-ZONE" && destination.label !== "DISPATCH-ZONE" && <text
                 x={sx}
                 y={sy - markerSize - 5}
                 textAnchor="middle"
@@ -262,7 +264,7 @@ export default function Warehouse2D({
                 style={{ paintOrder: "stroke", stroke: "#0d1117", strokeWidth: 3 }}
               >
                 {destination.zone_id?.replace("DELIVERY-ZONE-", "DZ-") || destination.label}
-              </text>
+              </text>}
             </g>
           )
         })}
