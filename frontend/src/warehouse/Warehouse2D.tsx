@@ -98,26 +98,22 @@ export default function Warehouse2D({
         aria-label="Live 2D warehouse map with autonomous robots"
       >
         <defs>
-          <pattern id="routara-floor" width={CELL_PX} height={CELL_PX} patternUnits="userSpaceOnUse">
-            <rect width={CELL_PX} height={CELL_PX} fill="#0f1620" />
-            <path d={`M ${CELL_PX} 0 L 0 0 0 ${CELL_PX}`} fill="none" stroke="#1c2836" strokeWidth="1" />
+          <pattern id="routara-floor" width={CELL_PX * 2} height={CELL_PX * 2} patternUnits="userSpaceOnUse">
+            <rect width={CELL_PX * 2} height={CELL_PX * 2} fill="#0d151f" />
+            <path d={`M ${CELL_PX * 2} 0 L 0 0 0 ${CELL_PX * 2}`} fill="none" stroke="#172332" strokeWidth="1" />
           </pattern>
-          <linearGradient id="routara-rack" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#334155" />
-            <stop offset="100%" stopColor="#1e293b" />
-          </linearGradient>
         </defs>
 
-        {/* Floor + boundary */}
+        {/* Floor + generous interior margin */}
         <rect x={0} y={0} width={GRID_PX} height={GRID_PX} fill="url(#routara-floor)" />
-        <rect x={6} y={6} width={GRID_PX - 12} height={GRID_PX - 12} fill="none" stroke="#475569" strokeWidth={10} />
-        <rect x={16} y={16} width={GRID_PX - 32} height={GRID_PX - 32} fill="none" stroke="#64748b" strokeWidth={2} opacity={0.5} />
+        <rect x={20} y={20} width={GRID_PX - 40} height={GRID_PX - 40} rx={8} fill="none" stroke="#526174" strokeWidth={3} />
+        <rect x={28} y={28} width={GRID_PX - 56} height={GRID_PX - 56} rx={5} fill="none" stroke="#263548" strokeWidth={1} />
 
-        {/* Cross-aisle + vertical aisle guides */}
-        <g opacity={0.5}>
-          <rect x={CELL_PX} y={13 * CELL_PX} width={GRID_PX - 2 * CELL_PX} height={3 * CELL_PX} fill="#132030" />
+        {/* Clear circulation aisles */}
+        <g opacity={0.72}>
+          <rect x={CELL_PX} y={13 * CELL_PX} width={GRID_PX - 2 * CELL_PX} height={3 * CELL_PX} fill="#132131" />
           {[7, 14, 21].map((col) => (
-            <rect key={col} x={col * CELL_PX} y={CELL_PX} width={2 * CELL_PX} height={GRID_PX - 2 * CELL_PX} fill="#132030" />
+            <rect key={col} x={col * CELL_PX} y={CELL_PX} width={2 * CELL_PX} height={GRID_PX - 2 * CELL_PX} fill="#132131" />
           ))}
         </g>
 
@@ -133,10 +129,10 @@ export default function Warehouse2D({
                 width={box.width - 8}
                 height={box.height - 8}
                 rx={4}
-                fill="url(#routara-rack)"
-                stroke="#94a3b8"
-                strokeWidth={1.5}
-                strokeOpacity={0.55}
+                fill="#28384d"
+                stroke="#64748b"
+                strokeWidth={1.2}
+                strokeOpacity={0.8}
               />
               {Array.from({ length: shelfCount }).map((_, shelf) => {
                 const y = box.y + 4 + ((shelf + 1) * (box.height - 8)) / (shelfCount + 1)
@@ -147,9 +143,9 @@ export default function Warehouse2D({
                     y1={y}
                     x2={box.x + box.width - 8}
                     y2={y}
-                    stroke="#cbd5e1"
+                    stroke="#9fb0c4"
                     strokeWidth={1}
-                    opacity={0.22}
+                    opacity={0.2}
                   />
                 )
               })}
@@ -158,11 +154,11 @@ export default function Warehouse2D({
                 y={box.y + box.height / 2}
                 textAnchor="middle"
                 dominantBaseline="middle"
-                fontSize={compact ? 13 : 16}
+                fontSize={compact ? 11 : 14}
                 fontWeight={700}
-                fill="#cbd5e1"
-                opacity={0.55}
-                letterSpacing={2}
+                fill="#d5deea"
+                opacity={0.62}
+                letterSpacing={1.5}
               >
                 {id}
               </text>

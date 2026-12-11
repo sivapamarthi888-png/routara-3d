@@ -58,14 +58,14 @@ export function rectPx(rect: LayoutRect) {
 
 /** Four rack blocks, split by the horizontal cross-aisle (rows 13-15). */
 export const RACK_BLOCKS: Array<{ id: string; rect: LayoutRect }> = [
-  { id: "RACK-A", rect: { rowMin: 4, rowMax: 12, colMin: 2, colMax: 6 } },
-  { id: "RACK-A", rect: { rowMin: 16, rowMax: 24, colMin: 2, colMax: 6 } },
-  { id: "RACK-B", rect: { rowMin: 4, rowMax: 12, colMin: 9, colMax: 13 } },
-  { id: "RACK-B", rect: { rowMin: 16, rowMax: 24, colMin: 9, colMax: 13 } },
-  { id: "RACK-C", rect: { rowMin: 4, rowMax: 12, colMin: 16, colMax: 20 } },
-  { id: "RACK-C", rect: { rowMin: 16, rowMax: 24, colMin: 16, colMax: 20 } },
-  { id: "RACK-D", rect: { rowMin: 4, rowMax: 12, colMin: 23, colMax: 27 } },
-  { id: "RACK-D", rect: { rowMin: 16, rowMax: 24, colMin: 23, colMax: 27 } },
+  { id: "A-01", rect: { rowMin: 4, rowMax: 12, colMin: 2, colMax: 6 } },
+  { id: "A-02", rect: { rowMin: 16, rowMax: 24, colMin: 2, colMax: 6 } },
+  { id: "B-01", rect: { rowMin: 4, rowMax: 12, colMin: 9, colMax: 13 } },
+  { id: "B-02", rect: { rowMin: 16, rowMax: 24, colMin: 9, colMax: 13 } },
+  { id: "C-01", rect: { rowMin: 4, rowMax: 12, colMin: 16, colMax: 20 } },
+  { id: "C-02", rect: { rowMin: 16, rowMax: 24, colMin: 16, colMax: 20 } },
+  { id: "D-01", rect: { rowMin: 4, rowMax: 12, colMin: 23, colMax: 27 } },
+  { id: "D-02", rect: { rowMin: 16, rowMax: 24, colMin: 23, colMax: 27 } },
 ]
 
 /** Steel support columns in the vertical aisles. */
@@ -75,12 +75,12 @@ export const SUPPORT_COLUMNS: Array<{ row: number; col: number }> = [6, 12, 18].
 
 /** Visual zone rectangles from the backend grid definition. */
 export const LAYOUT_ZONES: LayoutZone[] = [
-  { id: "PACKING-ZONE", label: "Packing", kind: "pickup", rowMin: 26, rowMax: 28, colMin: 2, colMax: 7, labelRow: 25, labelCol: 4 },
-  { id: "DISPATCH-ZONE", label: "Dispatch", kind: "delivery", rowMin: 26, rowMax: 28, colMin: 23, colMax: 28, labelRow: 25, labelCol: 25 },
-  { id: "CHARGING-ZONE", label: "Charging", kind: "charging", rowMin: 27, rowMax: 28, colMin: 12, colMax: 15, labelRow: 25, labelCol: 13 },
-  { id: "LOADING-DOCK-01", label: "Loading dock", kind: "loading", rowMin: 12, rowMax: 17, colMin: 0, colMax: 2, labelRow: 14, labelCol: 1 },
-  { id: "LOADING-DOCK-02", label: "Loading dock", kind: "loading", rowMin: 12, rowMax: 17, colMin: 27, colMax: 29, labelRow: 14, labelCol: 28 },
-  { id: "RESTRICTED-HV", label: "High voltage", kind: "restricted", rowMin: 2, rowMax: 4, colMin: 2, colMax: 4 },
+  { id: "PACKING-ZONE", label: "PACKING", kind: "pickup", rowMin: 26, rowMax: 28, colMin: 2, colMax: 7, labelRow: 25, labelCol: 4 },
+  { id: "DISPATCH-ZONE", label: "DISPATCH", kind: "delivery", rowMin: 26, rowMax: 28, colMin: 23, colMax: 28, labelRow: 25, labelCol: 25 },
+  { id: "CHARGING-ZONE", label: "CHARGING", kind: "charging", rowMin: 27, rowMax: 28, colMin: 12, colMax: 15, labelRow: 25, labelCol: 13 },
+  { id: "LOADING-DOCK-01", label: "LOADING", kind: "loading", rowMin: 12, rowMax: 17, colMin: 0, colMax: 2, labelRow: 14, labelCol: 1 },
+  { id: "LOADING-DOCK-02", label: "LOADING", kind: "loading", rowMin: 12, rowMax: 17, colMin: 27, colMax: 29, labelRow: 14, labelCol: 28 },
+  { id: "RESTRICTED-HV", label: "RESTRICTED", kind: "restricted", rowMin: 2, rowMax: 4, colMin: 2, colMax: 4 },
 ]
 
 export const CHARGING_STATIONS: Array<{ id: string; row: number; col: number }> = [
