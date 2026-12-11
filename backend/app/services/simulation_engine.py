@@ -1191,6 +1191,8 @@ class SimulationEngine:
         else:
             agent.set_state("RETURNING_TO_BUFFER")
             self._route_to_buffer(agent, task)
+        if task.get("multi_assignment"):
+            self._release_shared_participants(task, agent.robot_id)
         # release reservations
         self.reservation_table.release_all_for_robot(agent.robot_id)
         self._log_event("DELIVERY_COMPLETED", robot_id=agent.robot_id, task_id=task_id,
@@ -1204,6 +1206,47 @@ class SimulationEngine:
             with self._lock:
                 if self.scenario:
                     self.scenario["status"] = "completed"
+
+    def _release_shared_participants(self, task: Dict[str, Any], executor_id: str) -> None:
+        """Cancel stale duplicate movement after one shared-task completion."""
+        task_id = task["task_id"]
+        task["completion_broadcast"] = {
+            "task_id": task_id,
+            "executor_robot_id": executor_id,
+            "completed_at": task.get("completed_at"),
+        }
+        self._log_event(
+            "SHARED_TASK_COMPLETED",
+            task_id=task_id,
+            robot_id=executor_id,
+            description=f"{task_id} completed by {executor_id}; completion broadcast to all participants",
+        )
+        for robot_id in task.get("assigned_robot_ids", []):
+            if robot_id == executor_id or robot_id not in self.agents:
+                continue
+            participant = self.agents[robot_id]
+            if participant.current_task_id != task_id:
+                continue
+            participant.clear_route()
+            self.reservation_table.release_all_for_robot(robot_id)
+            participant.actual_speed = 0.0
+            participant.set_state("RETURNING_TO_BUFFER")
+            participant_role = task.setdefault("participant_roles", {}).get(robot_id, "WAITING_PARTICIPANT")
+            self._log_event(
+                "SHARED_TASK_CANCELLED",
+                task_id=task_id,
+                robot_id=robot_id,
+                severity="warning",
+                description=f"Cancelled stale {participant_role.lower()} movement for completed {task_id}; reservations released",
+            )
+            if participant.needs_charging():
+                participant.current_task_id = None
+                participant.set_state("IDLE")
+                self._send_to_charging(participant)
+                task.setdefault("participant_roles", {})[robot_id] = "CHARGING_RELEASE"
+            else:
+                self._route_to_buffer(participant, task)
+                task.setdefault("participant_roles", {})[robot_id] = "RETURNING_RELEASE"
 
     def _route_to_buffer(self, agent: RobotAgent, task: Dict[str, Any]) -> bool:
         rack_id = str(task.get("pickup_rack_id") or task.get("rack_id") or task.get("pickup_rack_id") or "")
@@ -1982,9 +2025,15 @@ class SimulationEngine:
         task["pickup_col"] = pickup["pickup_col"]
         task["status"] = "ASSIGNED"
         task["multi_assignment"] = True
+        task["task_group_id"] = task_id
         task["assigned_robot_id"] = "AMR-01"
         task["assigned_robot_ids"] = ["AMR-01", "AMR-02"]
         task["coordination_priority"] = {"AMR-01": 2, "AMR-02": 1}
+        task["participant_roles"] = {
+            "AMR-01": "EXECUTOR",
+            "AMR-02": "WAITING_PARTICIPANT",
+        }
+        task["waiting_robot_ids"] = ["AMR-02"]
 
         primary = self.agents["AMR-01"]
         secondary = self.agents["AMR-02"]

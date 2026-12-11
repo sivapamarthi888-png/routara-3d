@@ -4,7 +4,7 @@ Covers: A* pathfinding, MAPF reservations, bidding, allocation, inventory,
 destination validation, collisions, deadlocks, battery, failures,
 centralized controller failover, decentralized agent failure redistribution.
 """
-import sys, os
+import sys, os, time
 import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -31,7 +31,7 @@ from app.pathfinding.astar import astar, astar_with_alternatives
 from app.reservations.reservation_table import ReservationTable
 from app.agents.robot_agent import RobotAgent
 from app.coordination.task_allocator import collect_bids, select_best_bid, allocate_task
-from app.services.simulation_engine import SimulationEngine
+from app.services.simulation_engine import SimulationEngine, DELIVERY_DWELL_SEC
 
 
 def test_grid_dimensions():
@@ -812,6 +812,87 @@ def test_decentralized_multi_assignment_coordinates_without_collision():
         assert eng.centralized_duplicate is None
         assert not any(e.get("event_type") == "ROBOT_COLLISION" and e.get("task_id") == task_id
                        for e in eng.recent_events)
+    finally:
+        eng.stop()
+        eng.reset()
+
+
+def test_shared_task_completion_releases_waiting_participant_to_buffer():
+    eng = _fleet_engine("DECENTRALIZED")
+    eng.start_scenario("decentralized_multi_assignment", {
+        "cargo_name": "Shared Lifecycle Cargo",
+        "pickup_item_id": "ITEM-001",
+        "destination_row": 2,
+        "destination_col": 11,
+        "destination_label": "DELIVERY-ZONE-02",
+        "destination_method": "predefined",
+    })
+    try:
+        task_id = eng.scenario["task_id"]
+        task = eng.tasks[task_id]
+        primary = eng.agents["AMR-01"]
+        secondary = eng.agents["AMR-02"]
+        for _ in range(120):
+            eng._tick(0.1)
+            if secondary.state == "WAITING":
+                break
+        assert secondary.state == "WAITING"
+        primary.current_task_id = task_id
+        primary.set_position(task["delivery_row"], task["delivery_col"])
+        primary.state_entered_at = time.time() - DELIVERY_DWELL_SEC - 1
+        primary.set_state("DELIVERING")
+        eng._complete_delivery(primary)
+        assert task["status"] == "COMPLETED"
+        assert secondary.current_task_id == task_id
+        assert secondary.state == "RETURNING_TO_BUFFER"
+        assert secondary.has_route()
+        assert any(e.get("event_type") == "SHARED_TASK_COMPLETED" for e in eng.recent_events)
+        assert any(e.get("event_type") == "SHARED_TASK_CANCELLED" for e in eng.recent_events)
+        eng.set_speed(4.0)
+        for _ in range(800):
+            eng._execute_task_step(secondary)
+            if secondary.state == "IDLE":
+                break
+        assert secondary.state == "IDLE"
+        assert secondary.current_task_id is None
+        zone = eng.grid.zones["BUFFER-LEFT"]
+        assert zone.grid_row_min <= secondary.row <= zone.grid_row_max
+        assert zone.grid_col_min <= secondary.col <= zone.grid_col_max
+    finally:
+        eng.stop()
+        eng.reset()
+
+
+def test_shared_task_completion_sends_low_battery_participant_to_charger():
+    eng = _fleet_engine("DECENTRALIZED")
+    eng.start_scenario("decentralized_multi_assignment", {
+        "cargo_name": "Shared Charging Cargo",
+        "pickup_item_id": "ITEM-001",
+        "destination_row": 2,
+        "destination_col": 11,
+        "destination_label": "DELIVERY-ZONE-02",
+        "destination_method": "predefined",
+    })
+    try:
+        task_id = eng.scenario["task_id"]
+        task = eng.tasks[task_id]
+        primary = eng.agents["AMR-01"]
+        secondary = eng.agents["AMR-02"]
+        secondary.battery = 20.0
+        primary.current_task_id = task_id
+        primary.set_position(task["delivery_row"], task["delivery_col"])
+        primary.set_state("DELIVERING")
+        primary.state_entered_at = time.time() - DELIVERY_DWELL_SEC - 1
+        eng._complete_delivery(primary)
+        assert task["status"] == "COMPLETED"
+        assert secondary.current_task_id is None
+        assert secondary.state == "MOVING_TO_CHARGER"
+        eng.set_speed(4.0)
+        for _ in range(800):
+            eng._execute_charging(secondary)
+            if secondary.state == "CHARGING":
+                break
+        assert secondary.state == "CHARGING"
     finally:
         eng.stop()
         eng.reset()
