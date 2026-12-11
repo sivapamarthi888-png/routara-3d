@@ -81,7 +81,7 @@ export const SUPPORT_COLUMNS: Array<{ row: number; col: number }> = [6, 12, 18].
 export const LAYOUT_ZONES: LayoutZone[] = [
   { id: "PACKING-ZONE", label: "PACKING", kind: "pickup", rowMin: 26, rowMax: 28, colMin: 2, colMax: 7, labelRow: 25, labelCol: 4 },
   { id: "DISPATCH-ZONE", label: "DISPATCH", kind: "delivery", rowMin: 26, rowMax: 28, colMin: 23, colMax: 28, labelRow: 25, labelCol: 25 },
-  { id: "CHARGING-ZONE", label: "CHARGING", kind: "charging", rowMin: 27, rowMax: 28, colMin: 12, colMax: 15, labelRow: 25, labelCol: 13 },
+  { id: "CHARGING-ZONE", label: "CHARGING", kind: "charging", rowMin: 12, rowMax: 14, colMin: 19, colMax: 24, labelRow: 11, labelCol: 21 },
   { id: "BUFFER-LEFT", label: "LEFT BUFFER", kind: "buffer", rowMin: 13, rowMax: 15, colMin: 1, colMax: 2, labelRow: 14, labelCol: 1.5 },
   { id: "BUFFER-RIGHT", label: "RIGHT BUFFER", kind: "buffer", rowMin: 13, rowMax: 15, colMin: 42, colMax: 43, labelRow: 14, labelCol: 42.5 },
   { id: "RESTRICTED-HV", label: "RESTRICTED", kind: "restricted", rowMin: 2, rowMax: 4, colMin: 2, colMax: 4 },

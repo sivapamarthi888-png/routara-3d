@@ -226,7 +226,17 @@ export default function Warehouse2D({
 
         {/* Clickable delivery destinations supplied by /api/locations */}
         {pickupLocations.map((location) => {
-          const { sx, sy } = cellToSvg(location.row, location.col)
+          // Inventory rows/cols are the navigable aisle pickup cells used by
+          // routing. Render the marker over the physical rack instead of at
+          // the staging/aisle cell, so every rack has one obvious marker.
+          const rack = RACK_BLOCKS.find(({ id }) => `RACK-${id}` === location.rack_id)
+          const markerCell = rack
+            ? {
+                row: (rack.rect.rowMin + rack.rect.rowMax) / 2,
+                col: (rack.rect.colMin + rack.rect.colMax) / 2,
+              }
+            : { row: location.row, col: location.col }
+          const { sx, sy } = cellToSvg(markerCell.row, markerCell.col)
           const active = activePickup?.row === location.row && activePickup?.col === location.col
           const mapLabel = (location.short_label || location.label).replace(/^Storage Rack\s+/i, "")
           return (
@@ -239,9 +249,9 @@ export default function Warehouse2D({
               <title>{location.label}</title>
               <circle cx={sx} cy={sy} r={markerSize} fill={active ? "rgba(251,191,36,0.45)" : "rgba(251,191,36,0.16)"} stroke="#fbbf24" strokeWidth={active ? 3 : 1.5} />
               <path d={`M ${sx - 5} ${sy} L ${sx} ${sy - 5} L ${sx + 5} ${sy} L ${sx} ${sy + 5} Z`} fill="#fde68a" />
-              {active && <text x={sx} y={sy - markerSize - 5} textAnchor="middle" fontSize={compact ? 9 : 11} fontWeight={700} fill="#fde68a" style={{ paintOrder: "stroke", stroke: "#0d1117", strokeWidth: 3 }}>
+              <text x={sx} y={sy - markerSize - 5} textAnchor="middle" fontSize={compact ? 9 : 11} fontWeight={700} fill="#fde68a" style={{ paintOrder: "stroke", stroke: "#0d1117", strokeWidth: 3 }}>
                 {mapLabel}
-              </text>}
+              </text>
             </g>
           )
         })}

@@ -1,7 +1,7 @@
 import { useLocation } from "react-router-dom"
 import { useSimStore } from "@/store/simulation"
 import { Server, Database, HelpCircle, Maximize2, Menu as MenuIcon, Pause, Play, Rocket } from "lucide-react"
-import { connectWebSocket, simStart, simPause, simResume, simSpeed as apiSetSpeed } from "@/services/api"
+import { connectWebSocket, simStart, simPause, simResume } from "@/services/api"
 import NotificationCenter from "@/components/NotificationCenter"
 
 export default function Topbar({ pages, active }: { pages: any[]; active: string }) {
@@ -27,7 +27,6 @@ export default function Topbar({ pages, active }: { pages: any[]; active: string
 
   const handleSpeed = (v: number) => {
     setSpeed(v)
-    apiSetSpeed(v).catch(() => {})
   }
 
   return (
