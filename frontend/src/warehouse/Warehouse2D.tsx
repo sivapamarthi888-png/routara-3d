@@ -227,12 +227,14 @@ export default function Warehouse2D({
         {pickupLocations.map((location) => {
           const { sx, sy } = cellToSvg(location.row, location.col)
           const active = activePickup?.row === location.row && activePickup?.col === location.col
+          const mapLabel = (location.short_label || location.label).replace(/^Storage Rack\s+/i, "")
           return (
             <g key={`pickup-${location.zone_id || location.label}`} onClick={() => onPickPickup?.(location)} style={{ cursor: onPickPickup ? "pointer" : "default" }}>
+              <title>{location.label}</title>
               <circle cx={sx} cy={sy} r={markerSize} fill={active ? "rgba(251,191,36,0.45)" : "rgba(251,191,36,0.16)"} stroke="#fbbf24" strokeWidth={active ? 3 : 1.5} />
               <path d={`M ${sx - 5} ${sy} L ${sx} ${sy - 5} L ${sx + 5} ${sy} L ${sx} ${sy + 5} Z`} fill="#fde68a" />
               <text x={sx} y={sy - markerSize - 5} textAnchor="middle" fontSize={compact ? 9 : 11} fontWeight={700} fill="#fde68a" style={{ paintOrder: "stroke", stroke: "#0d1117", strokeWidth: 3 }}>
-                {location.short_label || location.label}
+                {mapLabel}
               </text>
             </g>
           )

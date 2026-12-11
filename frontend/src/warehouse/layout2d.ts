@@ -75,14 +75,9 @@ export const SUPPORT_COLUMNS: Array<{ row: number; col: number }> = [6, 12, 18].
 
 /** Visual zone rectangles from the backend grid definition. */
 export const LAYOUT_ZONES: LayoutZone[] = [
-  { id: "PICKUP-ZONE", label: "Pickup / Staging", kind: "staging", rowMin: 26, rowMax: 28, colMin: 2, colMax: 27, labelRow: 26, labelCol: 9, subtle: true },
-  { id: "PACKING-ZONE", label: "Packing", kind: "pickup", rowMin: 26, rowMax: 28, colMin: 2, colMax: 7, labelRow: 28, labelCol: 4 },
-  { id: "DISPATCH-ZONE", label: "Dispatch", kind: "delivery", rowMin: 26, rowMax: 28, colMin: 23, colMax: 28, labelRow: 28, labelCol: 25 },
-  { id: "CHARGING-ZONE", label: "Charging", kind: "charging", rowMin: 27, rowMax: 28, colMin: 12, colMax: 15, labelRow: 27, labelCol: 13 },
-  { id: "DELIVERY-ZONE-01", label: "DZ-01", kind: "delivery", rowMin: 2, rowMax: 2, colMin: 4, colMax: 6, labelRow: 1, labelCol: 5 },
-  { id: "DELIVERY-ZONE-02", label: "DZ-02", kind: "delivery", rowMin: 2, rowMax: 2, colMin: 10, colMax: 12, labelRow: 1, labelCol: 11 },
-  { id: "DELIVERY-ZONE-03", label: "DZ-03", kind: "delivery", rowMin: 2, rowMax: 2, colMin: 17, colMax: 19, labelRow: 1, labelCol: 18 },
-  { id: "DELIVERY-ZONE-04", label: "DZ-04", kind: "delivery", rowMin: 2, rowMax: 2, colMin: 24, colMax: 26, labelRow: 1, labelCol: 25 },
+  { id: "PACKING-ZONE", label: "Packing", kind: "pickup", rowMin: 26, rowMax: 28, colMin: 2, colMax: 7, labelRow: 25, labelCol: 4 },
+  { id: "DISPATCH-ZONE", label: "Dispatch", kind: "delivery", rowMin: 26, rowMax: 28, colMin: 23, colMax: 28, labelRow: 25, labelCol: 25 },
+  { id: "CHARGING-ZONE", label: "Charging", kind: "charging", rowMin: 27, rowMax: 28, colMin: 12, colMax: 15, labelRow: 25, labelCol: 13 },
   { id: "LOADING-DOCK-01", label: "Loading dock", kind: "loading", rowMin: 12, rowMax: 17, colMin: 0, colMax: 2, labelRow: 14, labelCol: 1 },
   { id: "LOADING-DOCK-02", label: "Loading dock", kind: "loading", rowMin: 12, rowMax: 17, colMin: 27, colMax: 29, labelRow: 14, labelCol: 28 },
   { id: "RESTRICTED-HV", label: "High voltage", kind: "restricted", rowMin: 2, rowMax: 4, colMin: 2, colMax: 4 },
