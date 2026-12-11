@@ -10,7 +10,8 @@ import {
   simState, simPause, simResume, simStop, simSpeed,
 } from "@/services/api"
 import { Panel, SectionTitle, Divider, StatCard, Btn } from "@/components/ui"
-import Warehouse2D from "@/warehouse/Warehouse2D"
+import InteractiveWarehouse from "@/warehouse/WarehouseScene"
+import CameraButtons from "@/warehouse/CameraButtons"
 import { DeliveryTestPanel } from "@/pages/TestsPage"
 import {
   ShieldAlert, Play, Pause, RefreshCw, AlertCircle, ShieldCheck,
@@ -267,12 +268,15 @@ export default function FailureLabPage() {
       </div>
 
       <div className="grid lg:grid-cols-12 gap-6">
-        {/* Left: 2D warehouse + experiment selection */}
+        {/* Left: 3D warehouse + experiment selection */}
         <div className="lg:col-span-5 space-y-4">
           <Panel className="p-4 h-[520px] flex flex-col">
-            <SectionTitle>Live Warehouse</SectionTitle>
+            <SectionTitle>Live 3D Warehouse</SectionTitle>
             <div className="flex-1 relative bg-black/40 rounded-lg border border-steel/40 overflow-hidden">
-              <Warehouse2D compact />
+              <InteractiveWarehouse />
+              <div className="absolute bottom-2 left-2 z-10">
+                <CameraButtons />
+              </div>
             </div>
             <div className="mt-3 flex gap-2">
               <Btn onClick={() => setMode("CENTRALIZED")} size="small" variant={mode === "CENTRALIZED" ? "primary" : "ghost"}>
