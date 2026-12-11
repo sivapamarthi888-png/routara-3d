@@ -21,9 +21,22 @@ const FALLBACK_DEFS: Record<string, Def> = {
     name: "Problematic Centralized — Duplicate Assignment",
     description: "Two equally eligible robots both receive the same task ID and converge on the same pickup, producing a collision and an undelivered product.",
   },
+  decentralized_normal: {
+    name: "Normal Decentralized",
+    description: "Robots exchange bids and collectively select one suitable robot to complete the delivery.",
+  },
+  decentralized_multi_assignment: {
+    name: "Coordinated Decentralized — Multiple Assignment",
+    description: "Two robots receive the same task, coordinate priority and route choice, and avoid collision through waiting and yielding.",
+  },
 }
 
-const CENTRALIZED_IDS = ["centralized_normal", "centralized_problematic"]
+const SCENARIO_IDS = [
+  "centralized_normal",
+  "centralized_problematic",
+  "decentralized_normal",
+  "decentralized_multi_assignment",
+]
 
 export default function ScenarioPage() {
   const { sim, robots, tasks } = useSimStore()
@@ -182,9 +195,9 @@ export default function ScenarioPage() {
     <div className="h-full w-full overflow-y-auto p-6">
       <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
         <div>
-          <h1 className="text-2xl font-bold text-white mb-1">Centralized Method</h1>
+          <h1 className="text-2xl font-bold text-white mb-1">Scenario Simulator</h1>
           <p className="text-sm text-gray-400">
-            Two centralized delivery scenarios driven by the real simulation engine — normal single assignment vs duplicate assignment and collision.
+            Centralized and decentralized delivery scenarios driven by the real simulation engine.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -248,7 +261,7 @@ export default function ScenarioPage() {
       </Panel>
 
       <div className="grid lg:grid-cols-2 gap-4 mb-6">
-        {CENTRALIZED_IDS.map((id) => {
+        {SCENARIO_IDS.map((id) => {
           const def = defs[id] || FALLBACK_DEFS[id]
           const active = isActive(id)
           const item = comparison?.[id]
@@ -262,7 +275,7 @@ export default function ScenarioPage() {
                   </div>
                   <p className="text-[11px] text-gray-400 mt-1 leading-snug">{def?.description}</p>
                 </div>
-                {id === "centralized_problematic"
+                {id.includes("multi_assignment") || id === "centralized_problematic"
                   ? <AlertTriangle size={18} className="text-amber-400 shrink-0" />
                   : <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />}
               </div>

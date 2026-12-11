@@ -1,6 +1,6 @@
 /**
  * Failure Resilience Lab
- * Centralized vs Decentralized failure experiments with live metrics.
+ * Decentralized failure resilience monitoring with live telemetry.
  */
 import { useEffect, useState, useCallback } from "react"
 import { useSimStore } from "@/store/simulation"
@@ -12,7 +12,6 @@ import {
 import { Panel, SectionTitle, Divider, StatCard, Btn } from "@/components/ui"
 import InteractiveWarehouse from "@/warehouse/WarehouseScene"
 import CameraButtons from "@/warehouse/CameraButtons"
-import { DeliveryTestPanel } from "@/pages/TestsPage"
 import {
   ShieldAlert, Play, Pause, RefreshCw, AlertCircle, ShieldCheck,
   Download, BarChart, Activity, Monitor, Cpu, Network, Radio, Truck, X, MessageSquare,
@@ -264,7 +263,7 @@ export default function FailureLabPage() {
         <h1 className="text-2xl font-bold text-white flex items-center gap-2">
           <ShieldAlert size={24} className="text-cyan-400" /> Failure Resilience Lab
         </h1>
-        <p className="text-sm text-gray-400">Centralized controller failure vs ROUTARA decentralized agent failure — live, measured comparison.</p>
+          <p className="text-sm text-gray-400">Live decentralized fleet communication, robot state, and delivery telemetry.</p>
       </div>
 
       <div className="grid lg:grid-cols-12 gap-6">
@@ -277,14 +276,6 @@ export default function FailureLabPage() {
               <div className="absolute bottom-2 left-2 z-10">
                 <CameraButtons />
               </div>
-            </div>
-            <div className="mt-3 flex gap-2">
-              <Btn onClick={() => setMode("CENTRALIZED")} size="small" variant={mode === "CENTRALIZED" ? "primary" : "ghost"}>
-                Centralized
-              </Btn>
-              <Btn onClick={() => setMode("DECENTRALIZED")} size="small" variant={mode === "DECENTRALIZED" ? "primary" : "ghost"}>
-                ROUTARA Decentralized
-              </Btn>
             </div>
           </Panel>
 
@@ -345,35 +336,6 @@ export default function FailureLabPage() {
             </div>
           </Panel>
 
-          <Panel className="p-4">
-            <SectionTitle>Experiment Control</SectionTitle>
-            <div className="space-y-3">
-              <Btn onClick={() => startExp(mode)} variant="primary" disabled={running} full>
-                {running ? "Experiment Running..." : `Start ${mode} Experiment`}
-              </Btn>
-              <div className="flex gap-2">
-                <Btn onClick={() => simPause()} size="small" variant="ghost" disabled={!running}>Pause</Btn>
-                <Btn onClick={() => simResume()} size="small" variant="ghost" disabled={!running}>Resume</Btn>
-              </div>
-              <div className="flex gap-2">
-                <Btn onClick={injectFailure} size="small" variant="danger" disabled={!running}>
-                  Inject Failure
-                </Btn>
-                <Btn onClick={recoverSystem} size="small" variant="success" disabled={!running}>
-                  Recover System
-                </Btn>
-              </div>
-              <div className="flex gap-2">
-                <Btn onClick={complete} size="small" variant="ghost" disabled={!running || !currentExp}>Complete</Btn>
-                <Btn onClick={() => simStop()} size="small" variant="ghost">Stop Sim</Btn>
-              </div>
-              <Divider label="Export" />
-              <div className="flex gap-2">
-                <Btn onClick={exportCSV} size="small" variant="ghost" icon={<Download size={14} />}>CSV</Btn>
-                <Btn onClick={exportJSON} size="small" variant="ghost" icon={<Download size={14} />}>JSON</Btn>
-              </div>
-            </div>
-          </Panel>
         </div>
 
         {/* Right: node visualization + metrics */}
@@ -502,9 +464,6 @@ export default function FailureLabPage() {
         </div>
       </div>
 
-      <div className="mt-6">
-        <DeliveryTestPanel />
-      </div>
     </div>
   )
 }

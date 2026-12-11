@@ -641,6 +641,63 @@ def test_scenario_reset_clears_centralized_collision_state():
         eng.reset()
 
 
+def test_decentralized_normal_uses_bids_and_one_winner():
+    eng = _fleet_engine("DECENTRALIZED")
+    eng.start_scenario("decentralized_normal", {
+        "cargo_name": "Decentralized Test Cargo",
+        "pickup_item_id": "ITEM-001",
+        "destination_row": 2,
+        "destination_col": 11,
+        "destination_label": "DELIVERY-ZONE-02",
+        "destination_method": "predefined",
+    })
+    try:
+        eng.stop()
+        task_id = eng.scenario["task_id"]
+        for _ in range(5):
+            eng._tick(0.1)
+        task = eng.tasks[task_id]
+        assert task["assigned_robot_ids"] == [task["assigned_robot_id"]]
+        bids = [e for e in eng.recent_events if e.get("event_type") == "BID_SUBMITTED"
+                and e.get("task_id") == task_id]
+        assert len(bids) >= 2
+        assert len([a for a in eng.agents.values() if a.current_task_id == task_id]) == 1
+    finally:
+        eng.stop()
+        eng.reset()
+
+
+def test_decentralized_multi_assignment_coordinates_without_collision():
+    eng = _fleet_engine("DECENTRALIZED")
+    eng.start_scenario("decentralized_multi_assignment", {
+        "cargo_name": "Coordinated Test Cargo",
+        "pickup_item_id": "ITEM-001",
+        "destination_row": 2,
+        "destination_col": 11,
+        "destination_label": "DELIVERY-ZONE-02",
+        "destination_method": "predefined",
+    })
+    try:
+        eng.stop()
+        task_id = eng.scenario["task_id"]
+        task = eng.tasks[task_id]
+        assert task["assigned_robot_ids"] == ["AMR-01", "AMR-02"]
+        assert task["coordination_priority"]["AMR-01"] > task["coordination_priority"]["AMR-02"]
+        for _ in range(120):
+            eng._tick(0.1)
+            if eng.agents["AMR-02"].state == "WAITING":
+                break
+        assert eng.agents["AMR-02"].state == "WAITING"
+        assert eng.agents["AMR-02"].current_task_id == task_id
+        assert eng.agents["AMR-01"].state in ("ASSIGNED", "MOVING_TO_PICKUP", "PICKING")
+        assert eng.centralized_duplicate is None
+        assert not any(e.get("event_type") == "ROBOT_COLLISION" and e.get("task_id") == task_id
+                       for e in eng.recent_events)
+    finally:
+        eng.stop()
+        eng.reset()
+
+
 def test_analytics_summary_shape_and_history():
     eng = _fleet_engine("DECENTRALIZED")
     _place_single_order(eng)

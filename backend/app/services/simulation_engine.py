@@ -39,6 +39,7 @@ PICKUP_DWELL_SEC = 3.0
 DELIVERY_DWELL_SEC = 3.0
 
 CENTRALIZED_SCENARIO_IDS = ("centralized_normal", "centralized_problematic")
+DECENTRALIZED_SCENARIO_IDS = ("decentralized_normal", "decentralized_multi_assignment")
 
 SCENARIO_DEFS = {
     "centralized_normal": {
@@ -50,6 +51,16 @@ SCENARIO_DEFS = {
         "name": "Problematic Centralized — Duplicate Assignment",
         "description": "Two equally eligible robots both receive the same task ID and converge on the same pickup, producing a collision and an undelivered product.",
         "method": "CENTRALIZED",
+    },
+    "decentralized_normal": {
+        "name": "Normal Decentralized",
+        "description": "Robots exchange bids and independently select one suitable winner for the delivery.",
+        "method": "DECENTRALIZED",
+    },
+    "decentralized_multi_assignment": {
+        "name": "Coordinated Decentralized — Multiple Assignment",
+        "description": "Two robots receive the same task, coordinate priority and routes, and avoid collision through waiting and yielding.",
+        "method": "DECENTRALIZED",
     },
     "normal": {"name": "Normal Operations", "description": "Five agents run the standard decentralized delivery flow."},
     "high_traffic": {"name": "High Traffic", "description": "Extra delivery demand and faster operations stress the bidding loop."},
@@ -870,6 +881,29 @@ class SimulationEngine:
 
         task = self.tasks[task_id]
 
+        if task.get("multi_assignment"):
+            # The higher-priority robot owns the delivery lifecycle. The second
+            # robot still receives the same task and moves on its real route,
+            # then waits before the shared pickup rather than entering it.
+            if agent.robot_id != task.get("assigned_robot_id"):
+                if agent.has_route():
+                    self._move_along_route(agent)
+                if not agent.has_route() and agent.state != "WAITING":
+                    agent.set_state("WAITING")
+                    self._scenario_log_for_task(
+                        task_id,
+                        f"{agent.robot_id} yielded at R{agent.row} C{agent.col}; "
+                        "higher-priority robot has right of way",
+                        "warning",
+                    )
+                    self._log_event(
+                        "DECENTRALIZED_WAIT",
+                        robot_id=agent.robot_id,
+                        task_id=task_id,
+                        description=f"{agent.robot_id} is waiting to avoid a shared-path conflict",
+                    )
+                return
+
         # Problematic centralized scenario: both robots share the same task and
         # move independently toward the pickup. Global task status is not
         # advanced here; collision detection stops both before any pickup.
@@ -1681,11 +1715,135 @@ class SimulationEngine:
             "updated_at": now_iso(),
         }
 
+    def _start_decentralized_scenario(self, scenario_id: str,
+                                      config: Dict[str, Any]) -> Dict[str, Any]:
+        """Start one of the two delivery-focused decentralized demonstrations."""
+        meta = SCENARIO_DEFS[scenario_id]
+        self.stop()
+        self.reset()
+        self.start(mode="DECENTRALIZED")
+        self.pause()
+        with self._lock:
+            self.scenario = {
+                "id": scenario_id,
+                "name": meta["name"],
+                "description": meta["description"],
+                "method": "DECENTRALIZED",
+                "status": "running",
+                "started_at": now_iso(),
+                "started_ts": time.time(),
+                "task_id": None,
+                "collision": None,
+                "priority_rule": "Higher numeric priority proceeds first; equal priorities choose different routes.",
+            }
+            self.scenario_events.clear()
+            self._scenario_log(f"Decentralized method started: {meta['name']}")
+            self._scenario_log("Robots exchange bids and coordinate from live telemetry")
+
+        pickup_id = (config.get("pickup_item_id") or config.get("pickup_location_id")
+                     or config.get("item_id"))
+        task_id = self.add_delivery({
+            "cargo_name": config.get("cargo_name") or "Selected Product",
+            "cargo_type": config.get("cargo_type") or "package",
+            "quantity": max(1, int(config.get("quantity") or 1)),
+            "weight": float(config.get("weight") or 1.0),
+            "priority": int(config.get("priority") or 3),
+            "destination_x": config.get("destination_x"),
+            "destination_z": config.get("destination_z"),
+            "destination_row": config.get("destination_row"),
+            "destination_col": config.get("destination_col"),
+            "destination_label": config.get("destination_label"),
+            "destination_method": config.get("destination_method") or "predefined",
+            "pickup_location_id": pickup_id,
+            "pickup_item_id": pickup_id,
+            "item_id": pickup_id,
+        })
+        with self._lock:
+            self.scenario["task_id"] = task_id
+            self.scenario["product"] = config.get("cargo_name") or "Selected Product"
+            self.scenario["pickup_location_id"] = pickup_id
+            self.scenario["destination_label"] = config.get("destination_label")
+            self._scenario_log(f"Delivery request {task_id} confirmed")
+
+        if scenario_id == "decentralized_normal":
+            self._scenario_log("All robots submitted bids; one winner will execute the task", "info")
+            self.resume()
+            return self.get_scenario_state()
+
+        task = self.tasks[task_id]
+        pickup = self._lookup_inventory(task)
+        if pickup is None:
+            task["status"] = "WAITING_FOR_INVENTORY"
+            self.resume()
+            return self.get_scenario_state()
+        task.update(pickup)
+        task["pickup_row"] = pickup["pickup_row"]
+        task["pickup_col"] = pickup["pickup_col"]
+        task["status"] = "ASSIGNED"
+        task["multi_assignment"] = True
+        task["assigned_robot_id"] = "AMR-01"
+        task["assigned_robot_ids"] = ["AMR-01", "AMR-02"]
+        task["coordination_priority"] = {"AMR-01": 2, "AMR-02": 1}
+
+        primary = self.agents["AMR-01"]
+        secondary = self.agents["AMR-02"]
+        plan = self._equal_distance_positions(task["pickup_row"], task["pickup_col"])
+        positions = plan["positions"] if plan else [
+            (task["pickup_row"], max(1, task["pickup_col"] - 6)),
+            (task["pickup_row"], min(self.grid.cols - 2, task["pickup_col"] + 6)),
+        ]
+        for agent, pos in ((primary, positions[0]), (secondary, positions[1])):
+            agent.set_position(*pos)
+            agent.battery = 100.0
+            agent.health = "healthy"
+            agent.current_task_id = task_id
+            agent.pickup_row, agent.pickup_col = task["pickup_row"], task["pickup_col"]
+            agent.delivery_row, agent.delivery_col = task["delivery_row"], task["delivery_col"]
+            agent.delivery_label = task["destination_label"]
+
+        primary_path = astar(positions[0], (task["pickup_row"], task["pickup_col"]),
+                             self.grid.rows, self.grid.cols, self.grid.obstacles) or []
+        delivery_path = astar((task["pickup_row"], task["pickup_col"]),
+                              (task["delivery_row"], task["delivery_col"]),
+                              self.grid.rows, self.grid.cols, self.grid.obstacles) or []
+        secondary_path = astar(positions[1], (task["pickup_row"], task["pickup_col"]),
+                               self.grid.rows, self.grid.cols, self.grid.obstacles) or []
+        # The lower-priority robot deliberately waits one cell before the shared
+        # pickup, while still moving on its actual route and telemetry.
+        secondary_path = secondary_path[:-1] if len(secondary_path) > 1 else secondary_path
+        primary.assign_route(primary_path + delivery_path[1:], int(time.time() * 10))
+        secondary.assign_route(secondary_path, int(time.time() * 10))
+        primary.set_state("ASSIGNED")
+        secondary.set_state("MOVING_TO_PICKUP")
+        task["route"] = primary.route
+        task["route_distance"] = float(max(0, len(primary.route) - 1))
+        self._scenario_log(
+            "Bids received: AMR-01 priority=2, AMR-02 priority=1; higher numeric priority proceeds first",
+            "info",
+        )
+        self._scenario_log("AMR-02 selected a different approach and will yield before the shared pickup", "warning")
+        self._log_event(
+            "DECENTRALIZED_PRIORITY",
+            task_id=task_id,
+            robot_id="AMR-01",
+            description="AMR-01 proceeds first because priority 2 is higher than AMR-02 priority 1",
+        )
+        self._log_event(
+            "DECENTRALIZED_ROUTE_CHOICE",
+            task_id=task_id,
+            robot_id="AMR-02",
+            description="AMR-02 chose a different route and will wait one cell before the pickup",
+        )
+        self.resume()
+        return self.get_scenario_state()
+
     def start_scenario(self, scenario_id: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if scenario_id not in SCENARIO_DEFS:
             raise KeyError(scenario_id)
         if scenario_id in CENTRALIZED_SCENARIO_IDS:
             return self._start_centralized_scenario(scenario_id, config or {})
+        if scenario_id in DECENTRALIZED_SCENARIO_IDS:
+            return self._start_decentralized_scenario(scenario_id, config or {})
         meta = SCENARIO_DEFS[scenario_id]
         # Deterministic start for every scenario.
         self.stop()
