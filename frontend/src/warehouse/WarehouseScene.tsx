@@ -614,14 +614,14 @@ function RobotModel({
 
     if (ledMat.current) {
       const pulse = 0.65 + 0.35 * Math.sin(state.clock.elapsedTime * (robot.state === "FAILED" ? 9 : 4))
-      ledMat.current.emissiveIntensity = robot.state === "FAILED" || robot.state === "OFFLINE" ? pulse * 4 : 2.2
+      ledMat.current.emissiveIntensity = robot.state === "FAILED" || robot.state === "OFFLINE" || robot.state === "COLLIDED" ? pulse * 4 : 2.2
     }
     if (ringRef.current) ringRef.current.rotation.z = state.clock.elapsedTime * 0.8
   })
 
   const accent = new THREE.Color(robotColor(robot))
   const status = new THREE.Color(robotStatusColor(robot.state))
-  const failed = robot.state === "FAILED" || robot.state === "OFFLINE"
+  const failed = robot.state === "FAILED" || robot.state === "OFFLINE" || robot.state === "COLLIDED"
 
   return (
     <group ref={group} position={spawn.current}>
@@ -744,7 +744,7 @@ function RobotPath({ robot, showPaths }: { robot: Robot; showPaths: boolean }) {
   }, [routeKey])
 
   if (!points) return null
-  const color = robot.state === "FAILED" || robot.state === "OFFLINE" ? "#ef4444" : robotColor(robot)
+  const color = robot.state === "FAILED" || robot.state === "OFFLINE" || robot.state === "COLLIDED" ? "#ef4444" : robotColor(robot)
 
   return (
     <Line

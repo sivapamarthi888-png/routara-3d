@@ -79,6 +79,9 @@ export interface Task {
   destination_col: number | null
   destination_label: string | null
   assigned_robot_id: string | null
+  assigned_robot_ids?: string[] | null
+  collision?: boolean
+  duplicate_assignment?: boolean
   route: number[][] | string | null
   route_distance: number
   estimated_time: number

@@ -491,7 +491,10 @@ def test_network_offline_requeues_active_task():
 def test_scenario_lifecycle_and_definitions():
     eng = _fleet_engine("DECENTRALIZED")
     state = eng.get_scenario_state()
-    assert len(state["definitions"]) == 12
+    assert len(state["definitions"]) >= 12
+    assert state["definitions"]["centralized_normal"]["method"] == "CENTRALIZED"
+    assert state["definitions"]["centralized_problematic"]["method"] == "CENTRALIZED"
+    assert state["centralized_ids"] == ["centralized_normal", "centralized_problematic"]
 
     state = eng.start_scenario("normal")
     assert state["scenario"]["id"] == "normal"
@@ -518,6 +521,123 @@ def test_scenario_blocked_aisle_adds_dynamic_obstacle():
         eng.stop()
         eng.reset()
     assert not eng.dynamic_obstacles
+
+
+def test_centralized_normal_assigns_one_robot_and_completes():
+    """Scenario A: one central assignment, pickup, delivery, no collision."""
+    eng = _fleet_engine("CENTRALIZED")
+    eng.start_scenario("centralized_normal", {
+        "cargo_name": "Centralized Test Cargo",
+        "quantity": 1,
+        "priority": 3,
+        "destination_row": 2,
+        "destination_col": 11,
+        "destination_label": "DELIVERY-ZONE-02",
+        "destination_method": "predefined",
+    })
+    try:
+        eng.stop()  # drive deterministically with manual ticks
+        eng.set_speed(4.0)
+        task_id = eng.scenario["task_id"]
+        task = eng.tasks[task_id]
+        for _ in range(500):
+            eng._tick(0.1)
+            if task["status"] in ("COMPLETED", "COLLISION"):
+                break
+            if task["status"] in ("PICKING", "DELIVERING") and task.get("assigned_robot_id"):
+                agent = eng.agents[task["assigned_robot_id"]]
+                agent.state_entered_at -= 10.0  # skip dwell without real-time sleep
+        assert task["status"] == "COMPLETED"
+        assert not task.get("collision")
+        snapshot = eng.get_scenario_state()["comparison"]["centralized_normal"]
+        assert snapshot["robots_assigned"] == 1
+        assert snapshot["task_assignment"] == "Single assignment"
+        assert snapshot["collision"] == "No"
+        assert snapshot["delivery_result"] == "Completed"
+        busy = [a for a in eng.agents.values() if a.current_task_id == task_id]
+        assert busy == []
+    finally:
+        eng.stop()
+        eng.reset()
+
+
+def test_centralized_problematic_duplicate_assignment_collides_and_freezes():
+    """Scenario B: two equally eligible robots share one task, collide, stop."""
+    eng = _fleet_engine("CENTRALIZED")
+    eng.start_scenario("centralized_problematic", {
+        "cargo_name": "Problematic Test Cargo",
+        "quantity": 1,
+        "priority": 3,
+        "destination_row": 2,
+        "destination_col": 11,
+        "destination_label": "DELIVERY-ZONE-02",
+        "destination_method": "predefined",
+    })
+    try:
+        eng.stop()
+        eng.set_speed(4.0)
+        task_id = eng.scenario["task_id"]
+        task = eng.tasks[task_id]
+        robot_ids = list(task["assigned_robot_ids"])
+        assert len(robot_ids) == 2
+        assert all(eng.agents[rid].current_task_id == task_id for rid in robot_ids)
+
+        eligibility = eng.centralized_duplicate["eligibility"]
+        assert len({e["distance_cells"] for e in eligibility}) == 1
+        assert len({e["path_length"] for e in eligibility}) == 1
+        assert all(e["battery"] == 100.0 and e["health"] == "healthy" for e in eligibility)
+
+        for _ in range(500):
+            eng._tick(0.1)
+            if eng.centralized_duplicate["collided"]:
+                break
+        assert eng.centralized_duplicate["collided"] is True
+        assert task["status"] == "COLLISION"
+        assert all(eng.agents[rid].state == "COLLIDED" for rid in robot_ids)
+
+        frozen = [(a.row, a.col, round(a.x, 3), round(a.z, 3)) for a in
+                  (eng.agents[rid] for rid in robot_ids)]
+        for _ in range(40):
+            eng._tick(0.1)
+        after = [(a.row, a.col, round(a.x, 3), round(a.z, 3)) for a in
+                 (eng.agents[rid] for rid in robot_ids)]
+        assert frozen == after, "Collided robots must remain frozen until reset"
+        assert task["status"] != "COMPLETED"
+
+        snapshot = eng.get_scenario_state()["comparison"]["centralized_problematic"]
+        assert snapshot["robots_assigned"] == 2
+        assert snapshot["task_assignment"] == "Duplicate assignment"
+        assert snapshot["collision"] == "Yes"
+        assert snapshot["delivery_result"] == "Not completed"
+        assert snapshot["final_state"] == "Both robots stopped"
+    finally:
+        eng.stop()
+        eng.reset()
+
+
+def test_scenario_reset_clears_centralized_collision_state():
+    eng = _fleet_engine("CENTRALIZED")
+    eng.start_scenario("centralized_problematic", {
+        "destination_row": 2,
+        "destination_col": 11,
+        "destination_label": "DELIVERY-ZONE-02",
+    })
+    try:
+        eng.stop()
+        for _ in range(500):
+            eng._tick(0.1)
+            if eng.centralized_duplicate and eng.centralized_duplicate["collided"]:
+                break
+        assert eng.centralized_duplicate["collided"] is True
+        eng.reset()
+        assert eng.centralized_duplicate is None
+        assert eng.scenario is None
+        assert all(a.state == "IDLE" for a in eng.agents.values())
+        assert all(a.current_task_id is None for a in eng.agents.values())
+        assert eng.tasks == {}
+    finally:
+        eng.stop()
+        eng.reset()
 
 
 def test_analytics_summary_shape_and_history():

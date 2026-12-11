@@ -38,7 +38,19 @@ ROBOT_SPEED_CELLS_PER_SEC = 2.0
 PICKUP_DWELL_SEC = 3.0
 DELIVERY_DWELL_SEC = 3.0
 
+CENTRALIZED_SCENARIO_IDS = ("centralized_normal", "centralized_problematic")
+
 SCENARIO_DEFS = {
+    "centralized_normal": {
+        "name": "Normal Centralized",
+        "description": "One central controller evaluates every available robot and dispatches the delivery to exactly one suitable robot.",
+        "method": "CENTRALIZED",
+    },
+    "centralized_problematic": {
+        "name": "Problematic Centralized — Duplicate Assignment",
+        "description": "Two equally eligible robots both receive the same task ID and converge on the same pickup, producing a collision and an undelivered product.",
+        "method": "CENTRALIZED",
+    },
     "normal": {"name": "Normal Operations", "description": "Five agents run the standard decentralized delivery flow."},
     "high_traffic": {"name": "High Traffic", "description": "Extra delivery demand and faster operations stress the bidding loop."},
     "congestion": {"name": "Multiple Robot Congestion", "description": "Several orders target the same delivery zone, forcing reservation negotiation."},
@@ -114,6 +126,10 @@ class SimulationEngine:
         self.dynamic_obstacles: set = set()
         self.scenario: Optional[Dict[str, Any]] = None
         self.scenario_events: deque = deque(maxlen=240)
+        # Centralized scenario evidence: the duplicate-assignment run state and
+        # the last measured snapshot for each of the two centralized scenarios.
+        self.centralized_duplicate: Optional[Dict[str, Any]] = None
+        self.centralized_comparison: Dict[str, Dict[str, Any]] = {}
         self._scheduled_actions: List[Dict[str, Any]] = []
         self.analytics_history: deque = deque(maxlen=600)
         self._last_analytics_sample = 0.0
@@ -369,6 +385,7 @@ class SimulationEngine:
             self.grid.obstacles = set(self._base_obstacles)
             self.scenario = None
             self.scenario_events.clear()
+            self.centralized_duplicate = None
             self._scheduled_actions.clear()
             self.analytics_history.clear()
             for cs in self.charging_stations:
@@ -745,14 +762,25 @@ class SimulationEngine:
 
         self._log_event("TASK_ASSIGNED", robot_id=winner.robot_id, task_id=task["task_id"],
                         description=f"Task {task['task_id']} assigned to {winner.robot_id} (bid score {winning_bid['bid_score']})")
+        if self._is_centralized_scenario() and task["task_id"] == self.scenario.get("task_id"):
+            self._scenario_log(
+                f"Central controller assigned {task['task_id']} to exactly one robot: {winner.robot_id}",
+                "success",
+            )
+            self._scenario_log(
+                f"{winner.robot_id} is moving to pickup R{task['pickup_row']} C{task['pickup_col']}"
+            )
         if previous_robot and previous_robot != winner.robot_id:
             self._log_event("TASK_REDISTRIBUTED", robot_id=winner.robot_id, task_id=task["task_id"],
                             description=f"Work for {task['task_id']} handed from {previous_robot} to {winner.robot_id}")
 
     def _update_robots(self) -> None:
         for agent in list(self.agents.values()):
-            if agent.state in ("OFFLINE", "FAILED"):
-                # failure handling: if blocking an aisle, mark obstacle
+            if agent.state in ("OFFLINE", "FAILED", "COLLIDED"):
+                # A collided robot is intentionally frozen until the operator
+                # resets the scenario; it must never recover on its own.
+                if agent.state == "COLLIDED":
+                    continue
                 if agent.is_heartbeat_stale(threshold=8.0) and agent.state != "FAILED":
                     agent.set_state("FAILED")
                     agent.failures += 1
@@ -834,6 +862,16 @@ class SimulationEngine:
 
         task = self.tasks[task_id]
 
+        # Problematic centralized scenario: both robots share the same task and
+        # move independently toward the pickup. Global task status is not
+        # advanced here; collision detection stops both before any pickup.
+        if task.get("duplicate_assignment"):
+            if agent.state == "COLLIDED":
+                return
+            if agent.has_route():
+                self._move_along_route(agent)
+            return
+
         # Not yet at pickup
         if task["status"] in ("ASSIGNED", "MOVING_TO_PICKUP"):
             if agent.has_route():
@@ -850,6 +888,9 @@ class SimulationEngine:
                     agent.clear_route()
                     self._log_event("ARRIVED_PICKUP", robot_id=agent.robot_id, task_id=task_id,
                                     description=f"{agent.robot_id} reached pickup for {task_id}")
+                    self._scenario_log_for_task(
+                        task_id, f"{agent.robot_id} reached the pickup location"
+                    )
                     # simulate pickup dwell via state timer
                     agent.state_entered_at = time.time()
             return
@@ -867,6 +908,9 @@ class SimulationEngine:
                     agent.assign_route(path, int(time.time() * 10))
                 self._log_event("PICKUP_COMPLETE", robot_id=agent.robot_id, task_id=task_id,
                                 description=f"{agent.robot_id} picked up cargo for {task_id}")
+                self._scenario_log_for_task(
+                    task_id, f"{agent.robot_id} collected the product; moving to destination", "success"
+                )
             return
 
         if task["status"] == "MOVING_TO_DELIVERY":
@@ -879,6 +923,9 @@ class SimulationEngine:
                     agent.state_entered_at = time.time()
                     self._log_event("ARRIVED_DELIVERY", robot_id=agent.robot_id, task_id=task_id,
                                     description=f"{agent.robot_id} arrived at delivery for {task_id}")
+                    self._scenario_log_for_task(
+                        task_id, f"{agent.robot_id} reached the destination"
+                    )
             return
 
         if task["status"] == "DELIVERING":
@@ -948,6 +995,15 @@ class SimulationEngine:
         self.reservation_table.release_all_for_robot(agent.robot_id)
         self._log_event("DELIVERY_COMPLETED", robot_id=agent.robot_id, task_id=task_id,
                         description=f"{agent.robot_id} completed delivery {task_id}")
+        self._scenario_log_for_task(
+            task_id,
+            f"Delivery {task_id} completed by {agent.robot_id}; product delivered",
+            "success",
+        )
+        if self._is_centralized_scenario() and not task.get("duplicate_assignment"):
+            with self._lock:
+                if self.scenario:
+                    self.scenario["status"] = "completed"
 
     def _deduct_inventory(self, task: Dict[str, Any]) -> None:
         db = SessionLocal()
@@ -983,6 +1039,13 @@ class SimulationEngine:
     # ---------------- dynamic rerouting ----------------
     def _maybe_reroute(self, agent: RobotAgent) -> None:
         """If current route blocked by obstacle/reservation, replan."""
+        if agent.state == "COLLIDED":
+            return
+        # The problematic duplicate-assignment run deliberately bypasses the
+        # reservation/reroute safety net so the two robots actually converge.
+        if (self.centralized_duplicate
+                and agent.robot_id in self.centralized_duplicate.get("robot_ids", [])):
+            return
         if not agent.has_route():
             return
         # check next cell reservation held by someone else
@@ -1264,9 +1327,357 @@ class SimulationEngine:
                                 severity="warning",
                                 description=f"{agent.robot_id} has no path after {reason}; waiting")
 
-    def start_scenario(self, scenario_id: str) -> Dict[str, Any]:
+    # ---------------- centralized method scenarios ----------------
+    def _is_centralized_scenario(self) -> bool:
+        return bool(self.scenario and self.scenario.get("id") in CENTRALIZED_SCENARIO_IDS)
+
+    def _scenario_log_for_task(self, task_id: Optional[str], description: str,
+                               severity: str = "info") -> None:
+        """Mirror real task events into the scenario log for the active run."""
+        if self._is_centralized_scenario() and task_id == self.scenario.get("task_id"):
+            self._scenario_log(description, severity)
+
+    def _equal_distance_positions(self, pickup_row: int, pickup_col: int) -> Optional[Dict[str, Any]]:
+        """Find two navigable cells with exactly the same BFS distance to pickup.
+
+        This makes the two robots equally suitable for the duplicate-assignment
+        demonstration: same route length, same battery and same health.
+        """
+        start = (int(pickup_row), int(pickup_col))
+        if not self.grid.is_navigable_cell(*start):
+            return None
+        dist: Dict[Tuple[int, int], int] = {start: 0}
+        q = deque([start])
+        while q:
+            r, c = q.popleft()
+            for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nxt = (r + dr, c + dc)
+                if nxt in dist or not self.grid.is_navigable_cell(*nxt):
+                    continue
+                dist[nxt] = dist[(r, c)] + 1
+                q.append(nxt)
+
+        by_distance: Dict[int, List[Tuple[int, int]]] = {}
+        for cell, d in dist.items():
+            if 5 <= d <= 14:
+                by_distance.setdefault(d, []).append(cell)
+
+        best: Optional[Tuple[int, int, Tuple[int, int], Tuple[int, int]]] = None
+        for d in sorted(by_distance):
+            cells = by_distance[d]
+            for i in range(len(cells)):
+                for j in range(i + 1, len(cells)):
+                    a, b = cells[i], cells[j]
+                    separation = (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
+                    if best is None or separation > best[0]:
+                        best = (separation, d, a, b)
+        if best is None:
+            return None
+
+        _, d, a, b = best
+        path_a = astar(a, start, self.grid.rows, self.grid.cols, self.grid.obstacles)
+        path_b = astar(b, start, self.grid.rows, self.grid.cols, self.grid.obstacles)
+        if not path_a or not path_b or len(path_a) != len(path_b):
+            return None
+        return {
+            "distance_cells": d,
+            "path_length": len(path_a) - 1,
+            "positions": [a, b],
+            "paths": [path_a, path_b],
+        }
+
+    def _setup_duplicate_assignment(self, task_id: str) -> None:
+        """Deliberately assign the same order to two equally eligible robots.
+
+        This is the only code path that creates duplicate assignments. It is
+        never used by the normal centralized scenario or the Live 2D warehouse.
+        """
+        task = self.tasks.get(task_id)
+        if task is None:
+            return
+        pickup = self._lookup_inventory(task)
+        if pickup is None:
+            task["status"] = "WAITING_FOR_INVENTORY"
+            task["waiting_for_inventory"] = True
+            self._scenario_log(
+                f"No stock available for {task['cargo_name']}; duplicate assignment aborted",
+                "critical",
+            )
+            return
+
+        task.update(pickup)
+        task["pickup_row"] = pickup["pickup_row"]
+        task["pickup_col"] = pickup["pickup_col"]
+        task["pickup_rack_id"] = pickup["rack_id"]
+        task["pickup_level"] = pickup["level"]
+        task["status"] = "DUPLICATE_ASSIGNED"
+        task["duplicate_assignment"] = True
+        task["assigned_robot_id"] = None
+        task["assigned_robot_ids"] = []
+
+        candidate_ids = [rid for rid in ("AMR-01", "AMR-02") if rid in self.agents]
+        for rid in FLEET_IDS:
+            if len(candidate_ids) >= 2:
+                break
+            if rid not in candidate_ids and rid in self.agents:
+                candidate_ids.append(rid)
+        if len(candidate_ids) < 2:
+            self._scenario_log("Fewer than two robots available for duplicate assignment", "critical")
+            return
+
+        plan = self._equal_distance_positions(pickup["pickup_row"], pickup["pickup_col"])
+        if plan is None:
+            # Safe deterministic fallback: opposite sides of the pickup aisle.
+            pr, pc = pickup["pickup_row"], pickup["pickup_col"]
+            plan = {
+                "distance_cells": 0,
+                "path_length": 0,
+                "positions": [(pr, max(1, pc - 5)), (pr, min(self.grid.cols - 2, pc + 5))],
+                "paths": [None, None],
+            }
+
+        start_t = int(time.time() * 10)
+        robots = []
+        eligibility = []
+        for idx, rid in enumerate(candidate_ids[:2]):
+            agent = self.agents[rid]
+            pos = plan["positions"][idx]
+            agent.set_position(pos[0], pos[1])
+            agent.battery = 100.0
+            agent.health = "healthy"
+            agent.communication_status = "online"
+            agent.comm_mode = "online"
+            agent.latency_ms = 0.0
+            agent.current_task_id = task_id
+            agent.cargo_id = None
+            agent.cargo_quantity = 0
+            agent.pickup_row, agent.pickup_col = task["pickup_row"], task["pickup_col"]
+            agent.delivery_row, agent.delivery_col = task["delivery_row"], task["delivery_col"]
+            agent.delivery_label = task["destination_label"]
+            path = astar(pos, (task["pickup_row"], task["pickup_col"]),
+                         self.grid.rows, self.grid.cols, self.grid.obstacles)
+            agent.assign_route(path or [], start_t)
+            agent.set_state("MOVING_TO_PICKUP")
+            robots.append(rid)
+            eligibility.append({
+                "robot_id": rid,
+                "start_row": pos[0],
+                "start_col": pos[1],
+                "distance_cells": plan["distance_cells"],
+                "path_length": len(path) - 1 if path else 0,
+                "battery": round(agent.battery, 2),
+                "health": agent.health,
+            })
+
+        task["assigned_robot_ids"] = robots
+        task["route"] = list(plan.get("paths") or [])
+        task["route_distance"] = float(plan.get("distance_cells") or 0)
+        task["started_at"] = now_iso()
+        self.centralized_duplicate = {
+            "task_id": task_id,
+            "robot_ids": robots,
+            "eligibility": eligibility,
+            "pickup_row": task["pickup_row"],
+            "pickup_col": task["pickup_col"],
+            "collided": False,
+            "collision": None,
+        }
+        self._scenario_log(
+            f"Problematic controller assigned {task_id} to BOTH {robots[0]} and {robots[1]}",
+            "critical",
+        )
+        self._scenario_log(
+            "Both robots are equally eligible: "
+            f"distance={plan['distance_cells']} cells, battery=100%, health=healthy",
+            "warning",
+        )
+        self._scenario_log(
+            f"Both robots are now moving toward the same pickup R{task['pickup_row']} C{task['pickup_col']}",
+            "warning",
+        )
+        self._log_event(
+            "DUPLICATE_ASSIGNMENT", robot_id=robots[0], task_id=task_id, severity="critical",
+            description=(f"Problematic controller gave {task_id} to both {robots[0]} and "
+                         f"{robots[1]} (identical eligibility)"),
+        )
+
+    def _start_centralized_scenario(self, scenario_id: str,
+                                    config: Dict[str, Any]) -> Dict[str, Any]:
+        meta = SCENARIO_DEFS[scenario_id]
+        self.stop()
+        self.reset()
+        self.start(mode="CENTRALIZED")
+        # Build the scenario and delivery while the tick loop is paused, so the
+        # problematic scenario cannot be pre-empted by a normal allocation.
+        self.pause()
+        with self._lock:
+            self.scenario = {
+                "id": scenario_id,
+                "name": meta["name"],
+                "description": meta["description"],
+                "method": "CENTRALIZED",
+                "status": "running",
+                "started_at": now_iso(),
+                "started_ts": time.time(),
+                "task_id": None,
+                "collision": None,
+            }
+            self.scenario_events.clear()
+            self._scenario_log(f"Centralized method started: {meta['name']}")
+            self._scenario_log("Operator selected product, pickup location and destination")
+
+        pickup_id = (config.get("pickup_item_id") or config.get("pickup_location_id")
+                     or config.get("item_id"))
+        cargo_name = config.get("cargo_name") or "Selected Product"
+        quantity = int(config.get("quantity") or 1)
+        task_id = self.add_delivery({
+            "cargo_name": cargo_name,
+            "cargo_type": config.get("cargo_type") or "package",
+            "quantity": max(1, quantity),
+            "weight": float(config.get("weight") or 1.0),
+            "priority": int(config.get("priority") or 3),
+            "destination_x": config.get("destination_x"),
+            "destination_z": config.get("destination_z"),
+            "destination_row": config.get("destination_row"),
+            "destination_col": config.get("destination_col"),
+            "destination_label": config.get("destination_label"),
+            "destination_method": config.get("destination_method") or "predefined",
+            "pickup_location_id": pickup_id,
+            "pickup_item_id": pickup_id,
+            "item_id": pickup_id,
+        })
+        with self._lock:
+            self.scenario["task_id"] = task_id
+            self.scenario["product"] = cargo_name
+            self.scenario["pickup_location_id"] = pickup_id
+            self.scenario["destination_label"] = config.get("destination_label")
+            self._scenario_log(
+                f"Delivery request {task_id} confirmed: {cargo_name} ×{max(1, quantity)}", "info"
+            )
+
+        if scenario_id == "centralized_normal":
+            self._scenario_log(
+                "Central controller is evaluating every available robot for a single assignment"
+            )
+        else:
+            self._setup_duplicate_assignment(task_id)
+        self.resume()
+        return self.get_scenario_state()
+
+    def _detect_centralized_collision(self) -> None:
+        """Collision detection used only by the problematic centralized run.
+
+        No reservation-based avoidance is applied to these two robots on
+        purpose. As soon as their bodies overlap/come within one cell, both are
+        stopped permanently until the operator resets the scenario.
+        """
+        dup = self.centralized_duplicate
+        if not dup or dup.get("collided"):
+            return
+        agents = [self.agents.get(rid) for rid in dup.get("robot_ids", [])]
+        if len(agents) != 2 or not all(agents):
+            return
+        a, b = agents
+        if a.state == "COLLIDED" or b.state == "COLLIDED":
+            return
+        dist = math.hypot(a.x - b.x, a.z - b.z)
+        same_cell = (a.row, a.col) == (b.row, b.col)
+        if not (same_cell or dist <= CELL_SIZE * 0.9):
+            return
+
+        dup["collided"] = True
+        self.collision_events += 1
+        task = self.tasks.get(dup["task_id"])
+        if task is not None:
+            task["status"] = "COLLISION"
+            task["collision"] = True
+            task["assigned_robot_ids"] = list(dup["robot_ids"])
+            task["completed_at"] = None
+        for agent in agents:
+            agent.clear_route()
+            agent.actual_speed = 0.0
+            agent.target_row = agent.target_col = None
+            agent.target_x = agent.target_z = None
+            agent.record_motion(0.0, 0.0, DT)
+            agent.set_state("COLLIDED")
+            self.reservation_table.release_all_for_robot(agent.robot_id)
+
+        payload = {
+            "robot_ids": list(dup["robot_ids"]),
+            "task_id": dup["task_id"],
+            "row": a.row,
+            "col": a.col,
+            "x": round(a.x, 2),
+            "z": round(a.z, 2),
+            "distance": round(dist, 3),
+            "timestamp": now_iso(),
+        }
+        dup["collision"] = payload
+        with self._lock:
+            if self.scenario:
+                self.scenario["collision"] = payload
+                self.scenario["status"] = "collision"
+        self._scenario_log(
+            f"COLLISION DETECTED: {a.robot_id} and {b.robot_id} collided while both "
+            f"executing {dup['task_id']} — both robots stopped, product not delivered",
+            "critical",
+        )
+        self._log_event(
+            "ROBOT_COLLISION", robot_id=a.robot_id, task_id=dup["task_id"], severity="critical",
+            description=(f"Collision between {a.robot_id} and {b.robot_id}: both were "
+                         f"assigned {dup['task_id']}; both stopped at R{a.row} C{a.col}"),
+        )
+
+    def _record_centralized_snapshot(self) -> None:
+        if not self._is_centralized_scenario():
+            return
+        sid = self.scenario.get("id")
+        task = self.tasks.get(self.scenario.get("task_id") or "")
+        if task is None:
+            return
+        assigned = list(task.get("assigned_robot_ids") or [])
+        if not assigned and task.get("assigned_robot_id"):
+            assigned = [task["assigned_robot_id"]]
+        status = task.get("status")
+        collision = bool(self.scenario.get("collision") or task.get("collision")
+                         or status == "COLLISION")
+        if status == "COMPLETED":
+            delivery_result = "Completed"
+            final_state = "Delivery completed"
+        elif collision:
+            delivery_result = "Not completed"
+            final_state = "Both robots stopped"
+        elif self.scenario.get("status") in ("stopped", "paused"):
+            delivery_result = "Not completed"
+            final_state = "Stopped"
+        else:
+            delivery_result = "In progress"
+            final_state = "Running"
+        self.centralized_comparison[sid] = {
+            "scenario_id": sid,
+            "task_id": task.get("task_id"),
+            "robots_assigned": len(assigned),
+            "assigned_robots": assigned,
+            "task_assignment": ("Duplicate assignment" if len(assigned) > 1
+                                else "Single assignment" if len(assigned) == 1
+                                else "Awaiting assignment"),
+            "robot_movement": ("Two robots move toward the same pickup" if len(assigned) > 1
+                               else "One robot moves" if len(assigned) == 1
+                               else "—"),
+            "collision": "Yes" if collision else "No",
+            "delivery_result": delivery_result,
+            "final_state": final_state,
+            "pickup_row": task.get("pickup_row"),
+            "pickup_col": task.get("pickup_col"),
+            "destination_label": task.get("destination_label"),
+            "updated_at": now_iso(),
+        }
+
+    def start_scenario(self, scenario_id: str, config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if scenario_id not in SCENARIO_DEFS:
             raise KeyError(scenario_id)
+        if scenario_id in CENTRALIZED_SCENARIO_IDS:
+            return self._start_centralized_scenario(scenario_id, config or {})
         meta = SCENARIO_DEFS[scenario_id]
         # Deterministic start for every scenario.
         self.stop()
@@ -1375,6 +1786,7 @@ class SimulationEngine:
         return True
 
     def get_scenario_state(self) -> Dict[str, Any]:
+        self._record_centralized_snapshot()
         meta = dict(self.scenario) if self.scenario else None
         results = None
         if meta:
@@ -1394,6 +1806,11 @@ class SimulationEngine:
             "events": list(self.scenario_events),
             "results": results,
             "definitions": SCENARIO_DEFS,
+            "centralized_ids": list(CENTRALIZED_SCENARIO_IDS),
+            "comparison": {
+                sid: self.centralized_comparison.get(sid) for sid in CENTRALIZED_SCENARIO_IDS
+            },
+            "duplicate": self.centralized_duplicate,
         }
 
     # ---------------- analytics ----------------
@@ -1625,8 +2042,14 @@ class SimulationEngine:
                     self._scenario_log("Network link restored; fleet communications re-established", "success")
         self._process_pending_tasks()
         self._update_robots()
+        self._detect_centralized_collision()
         self._detect_deadlocks()
+        collided_duplicate_ids = set(
+            (self.centralized_duplicate or {}).get("robot_ids", [])
+        )
         for agent in self.agents.values():
+            if agent.robot_id in collided_duplicate_ids:
+                continue
             self._maybe_reroute(agent)
         self._sample_analytics()
         # broadcast

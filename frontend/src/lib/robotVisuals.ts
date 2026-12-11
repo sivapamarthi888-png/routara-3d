@@ -20,7 +20,7 @@ export function robotColor(robot: { robot_id: string; color?: string | null }): 
 
 /** Status colour used for LEDs / badges, distinct from the identity colour. */
 export function robotStatusColor(state: string): string {
-  if (state === "FAILED" || state === "OFFLINE") return "#ef4444"
+  if (state === "FAILED" || state === "OFFLINE" || state === "COLLIDED") return "#ef4444"
   if (state === "WAITING") return "#f59e0b"
   if (state === "CHARGING") return "#a855f7"
   if (state === "IDLE") return "#10b981"

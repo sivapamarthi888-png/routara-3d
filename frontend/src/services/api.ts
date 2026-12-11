@@ -225,7 +225,8 @@ export const setNetworkMode = (robotId: string, mode: string) =>
 
 // ---------- Scenarios ----------
 export const getScenario = () => request("/api/scenarios")
-export const startScenario = (id: string) => request(`/api/scenarios/${id}/start`, { method: "POST" })
+export const startScenario = (id: string, config?: Record<string, unknown>) =>
+  request(`/api/scenarios/${id}/start`, { method: "POST", body: JSON.stringify(config || {}) })
 export const pauseScenario = (id: string) => request(`/api/scenarios/${id}/pause`, { method: "POST" })
 export const resumeScenario = (id: string) => request(`/api/scenarios/${id}/resume`, { method: "POST" })
 export const stopScenario = (id: string) => request(`/api/scenarios/${id}/stop`, { method: "POST" })

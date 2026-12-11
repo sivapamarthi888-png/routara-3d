@@ -365,6 +365,8 @@ async def list_warehouse_locations(db: Session = Depends(get_db)):
             "item_id": item.item_id,
             "label": f"Storage {rack} · {item.name}",
             "short_label": f"Storage {rack}",
+            "name": item.name,
+            "category": item.category,
             "x": item.x,
             "z": item.z,
             "row": item.grid_row,
@@ -566,9 +568,9 @@ async def scenarios():
 
 
 @app.post("/api/scenarios/{scenario_id}/start")
-async def scenario_start(scenario_id: str):
+async def scenario_start(scenario_id: str, config: Optional[Dict[str, Any]] = Body(None)):
     try:
-        return get_engine().start_scenario(scenario_id)
+        return get_engine().start_scenario(scenario_id, config)
     except KeyError:
         raise HTTPException(status_code=404, detail="Unknown scenario")
 
