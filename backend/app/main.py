@@ -87,6 +87,7 @@ app = FastAPI(title="ROUTARA 3D Backend", version="1.0.0", lifespan=lifespan)
 
 ALLOWED_ORIGINS = [
     "https://routara-3d.vercel.app",
+    "https://routara-3d-c9irq7c48-smart-crop-advisory.vercel.app",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "http://localhost:5174",
@@ -95,6 +96,9 @@ ALLOWED_ORIGINS = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    # Vercel creates immutable deployment URLs for each production build.
+    # Restrict the pattern to this exact project slug; do not use "*".
+    allow_origin_regex=r"https://routara-3d-[a-z0-9]+-smart-crop-advisory\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
