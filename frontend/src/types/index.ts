@@ -156,6 +156,8 @@ export interface DeliveryCreate {
   destination_col?: number | null
   destination_label?: string | null
   destination_method?: "manual" | "predefined" | "coordinates"
+  pickup_location_id?: string | null
+  pickup_item_id?: string | null
   item_id?: string | null
 }
 

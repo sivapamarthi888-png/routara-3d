@@ -513,6 +513,8 @@ class SimulationEngine:
                 "delivery_col": dest["col"],
                 "destination_label": dest["label"],
                 "destination_method": delivery.get("destination_method", "manual"),
+                "pickup_location_id": delivery.get("pickup_location_id"),
+                "pickup_item_id": delivery.get("pickup_item_id"),
                 "pickup_row": None,
                 "pickup_col": None,
                 "pickup_x": None,
@@ -588,7 +590,7 @@ class SimulationEngine:
         try:
             # Operator selected a specific product: honour it when it still has
             # enough stock, otherwise fall through to the normal allocation.
-            preferred_id = task.get("item_id")
+            preferred_id = task.get("pickup_item_id") or task.get("pickup_location_id") or task.get("item_id")
             if preferred_id:
                 item = db.query(InventoryItem).filter(
                     InventoryItem.item_id == preferred_id,

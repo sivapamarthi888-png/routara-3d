@@ -31,9 +31,9 @@ export default function DeliveryPage() {
   const [form, setForm] = useState({
     cargo_name: "Electronics Carton",
     cargo_type: "package",
-    quantity: 1,
-    weight: 1.0,
-    priority: 3,
+    quantity: "1",
+    weight: "1.0",
+    priority: "3",
     zone_id: "",
   })
 
@@ -75,9 +75,9 @@ export default function DeliveryPage() {
       const res = await createDelivery({
         cargo_name: form.cargo_name,
         cargo_type: form.cargo_type,
-        quantity: form.quantity,
-        weight: form.weight,
-        priority: form.priority,
+         quantity: Math.max(1, Number(form.quantity) || 0),
+         weight: Math.max(0, Number(form.weight) || 0),
+         priority: Math.min(5, Math.max(1, Number(form.priority) || 1)),
         destination_x: selectedZone.x,
         destination_z: selectedZone.z,
         destination_row: selectedZone.row,
@@ -204,17 +204,17 @@ export default function DeliveryPage() {
                 </div>
                 <div>
                   <label className="text-xs text-gray-400 block mb-1">Priority</label>
-                  <select className="input-field" value={form.priority} onChange={(e) => setForm({ ...form, priority: Number(e.target.value) })}>
-                    {[1, 2, 3, 4, 5].map((p) => <option key={p}>{p}</option>)}
+                  <select className="input-field" value={form.priority} onChange={(e) => setForm((f) => ({ ...f, priority: e.target.value }))}>
+                    {[1, 2, 3, 4, 5].map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
                 </div>
                 <div>
                   <label className="text-xs text-gray-400 block mb-1">Quantity</label>
-                  <InputField type="number" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: Number(e.target.value) || 1 })} />
+                  <InputField type="number" min="1" value={form.quantity} onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))} />
                 </div>
                 <div>
                   <label className="text-xs text-gray-400 block mb-1">Weight (kg)</label>
-                  <InputField type="number" value={form.weight} onChange={(e) => setForm({ ...form, weight: Number(e.target.value) || 1 })} />
+                  <InputField type="number" min="0" value={form.weight} onChange={(e) => setForm((f) => ({ ...f, weight: e.target.value }))} />
                 </div>
               </div>
               <div>

@@ -201,6 +201,8 @@ async def create_task(delivery: DeliveryCreate, db: Session = Depends(get_db)):
         "destination_col": delivery.destination_col,
         "destination_label": delivery.destination_label,
         "destination_method": delivery.destination_method,
+        "pickup_location_id": delivery.pickup_location_id,
+        "pickup_item_id": delivery.pickup_item_id,
         "item_id": delivery.item_id,
     })
     task = sim_engine.tasks.get(task_id)
@@ -218,6 +220,12 @@ async def create_task(delivery: DeliveryCreate, db: Session = Depends(get_db)):
         destination_row=task["destination_row"],
         destination_col=task["destination_col"],
         destination_label=task["destination_label"],
+        pickup_x=task.get("pickup_x"),
+        pickup_z=task.get("pickup_z"),
+        pickup_row=task.get("pickup_row"),
+        pickup_col=task.get("pickup_col"),
+        pickup_rack_id=task.get("pickup_rack_id"),
+        pickup_level=task.get("pickup_level"),
     )
     db.add(orm)
     db.commit()
@@ -314,6 +322,8 @@ async def create_delivery(delivery: DeliveryCreate):
         "destination_col": delivery.destination_col,
         "destination_label": delivery.destination_label,
         "destination_method": delivery.destination_method,
+        "pickup_location_id": delivery.pickup_location_id,
+        "pickup_item_id": delivery.pickup_item_id,
         "item_id": delivery.item_id,
     })
     return {"task_id": task_id, "status": "created"}
@@ -340,6 +350,34 @@ async def validate_destination(body: DestinationValidate):
 async def list_locations():
     eng = get_engine()
     return eng.grid.get_valid_destinations()
+
+
+@app.get("/api/warehouse/locations")
+async def list_warehouse_locations(db: Session = Depends(get_db)):
+    """Return real inventory-backed pickup and validated destination locations."""
+    eng = get_engine()
+    pickup = []
+    for item in db.query(InventoryItem).filter(InventoryItem.available > 0).all():
+        rack = str(item.rack_id or "STAGING").replace("RACK-", "Rack ")
+        pickup.append({
+            "location_id": item.item_id,
+            "location_type": "pickup",
+            "item_id": item.item_id,
+            "label": f"Storage {rack} · {item.name}",
+            "short_label": f"Storage {rack}",
+            "x": item.x,
+            "z": item.z,
+            "row": item.grid_row,
+            "col": item.grid_col,
+            "rack_id": item.rack_id,
+            "available": item.available,
+        })
+    destinations = [
+        {**zone, "location_id": zone["zone_id"], "location_type": "destination",
+         "short_label": zone["label"]}
+        for zone in eng.grid.get_valid_destinations()
+    ]
+    return {"pickup": pickup, "destinations": destinations}
 
 # ---------------------------------------------------------------------------
 # Robot failure / recovery (Failure Lab)

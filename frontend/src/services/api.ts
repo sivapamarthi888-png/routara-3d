@@ -198,6 +198,7 @@ export const simState = () => request("/api/simulation/state")
 export const validateDestination = (row: number, col: number) =>
   request("/api/destination/validate", { method: "POST", body: JSON.stringify({ row, col }) })
 export const listLocations = () => request("/api/locations")
+export const listWarehouseLocations = () => request("/api/warehouse/locations")
 
 // ---------- Failure lab ----------
 export const injectRobotFailure = (robotId: string) =>

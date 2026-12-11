@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useSimStore, type ConnectionState } from "@/store/simulation"
 import Warehouse2D, { RobotTelemetry, type WarehouseDestination } from "@/warehouse/Warehouse2D"
-import { createDelivery, listInventory, listLocations } from "@/services/api"
+import { createDelivery, listInventory, listLocations, listWarehouseLocations } from "@/services/api"
 import { robotColor } from "@/lib/robotVisuals"
 import { Panel, Btn, SectionTitle, Divider } from "@/components/ui"
 import type { InventoryItem } from "@/types"
@@ -51,17 +51,24 @@ export default function WarehousePage() {
   } = useSimStore()
 
   const [locations, setLocations] = useState<WarehouseDestination[]>([])
+  const [pickupLocations, setPickupLocations] = useState<WarehouseDestination[]>([])
   const [inventoryFallback, setInventoryFallback] = useState<InventoryItem[]>([])
   const [selectedItemId, setSelectedItemId] = useState("")
-  const [quantity, setQuantity] = useState(1)
+  const [quantity, setQuantity] = useState("1")
   const [priority, setPriority] = useState(3)
   const [destination, setDestination] = useState<WarehouseDestination | null>(null)
+  const [pickup, setPickup] = useState<any>(null)
   const [creating, setCreating] = useState(false)
   const [trackedTaskId, setTrackedTaskId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     listLocations().then((rows) => setLocations(rows || [])).catch(() => {})
+    listWarehouseLocations().then((data) => {
+      setPickupLocations(data?.pickup || [])
+      if (data?.pickup?.length) setPickup((current: any) => current || data.pickup[0])
+      if (data?.destinations?.length) setLocations(data.destinations)
+    }).catch(() => {})
     listInventory().then((rows) => setInventoryFallback(rows || [])).catch(() => {})
   }, [])
 
@@ -70,7 +77,11 @@ export default function WarehousePage() {
 
   useEffect(() => {
     if (!selectedItemId && inventory.length > 0) setSelectedItemId(inventory[0].item_id)
-  }, [inventory, selectedItemId])
+    if (selectedItemId && pickupLocations.length > 0) {
+      const match = pickupLocations.find((p: any) => p.item_id === selectedItemId)
+      if (match && (!pickup || pickup.item_id !== selectedItemId)) setPickup(match)
+    }
+  }, [inventory, selectedItemId, pickupLocations])
 
   const trackedTask = useMemo(
     () => (trackedTaskId ? tasks.find((t) => t.task_id === trackedTaskId) || null : null),
@@ -112,6 +123,18 @@ export default function WarehousePage() {
     setDestination(dest)
     setError(null)
   }
+  const pickPickup = (loc: any) => {
+    setPickup(loc)
+    if (loc.item_id) setSelectedItemId(loc.item_id)
+    setError(null)
+  }
+  const resetRequest = () => {
+    setQuantity("1")
+    setPriority(3)
+    setDestination(null)
+    if (pickupLocations.length) pickPickup(pickupLocations[0])
+    setError(null)
+  }
 
   const handleCreate = async () => {
     if (!product) {
@@ -122,14 +145,19 @@ export default function WarehousePage() {
       setError("Pick a delivery destination on the map or from the list.")
       return
     }
+    const parsedQuantity = Number(quantity)
+    if (!Number.isInteger(parsedQuantity) || parsedQuantity < 1 || (product.available != null && parsedQuantity > product.available)) {
+      setError(`Quantity must be a whole number between 1 and ${product.available}.`)
+      return
+    }
     setCreating(true)
     setError(null)
     try {
       const res = await createDelivery({
         cargo_name: product.name,
         cargo_type: product.category,
-        quantity,
-        weight: (product.weight_per_unit || 1) * quantity,
+        quantity: parsedQuantity,
+        weight: (product.weight_per_unit || 1) * parsedQuantity,
         priority,
         destination_x: destination.x,
         destination_z: destination.z,
@@ -137,6 +165,8 @@ export default function WarehousePage() {
         destination_col: destination.col,
         destination_label: destination.label,
         destination_method: "predefined",
+        pickup_location_id: pickup?.location_id || pickup?.item_id,
+        pickup_item_id: pickup?.item_id,
         item_id: product.item_id,
       })
       setTrackedTaskId(res.task_id)
@@ -155,7 +185,10 @@ export default function WarehousePage() {
           <Warehouse2D
             className="h-full w-full"
             destinations={locations}
+            pickupLocations={pickupLocations}
+            activePickup={pickup}
             activeDestination={destination}
+            onPickPickup={pickPickup}
             onPickDestination={pickDestination}
           />
 
@@ -226,7 +259,7 @@ export default function WarehousePage() {
                   type="number"
                   min={1}
                   value={quantity}
-                  onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(e) => setQuantity(e.target.value)}
                   className="w-full rounded-lg border border-steel/50 bg-graphite/60 px-3 py-2 text-sm text-gray-100 focus:border-cyan-500 focus:outline-none"
                 />
               </div>
@@ -243,11 +276,21 @@ export default function WarehousePage() {
             </div>
 
             <div>
+              <label className="mb-1 block text-[11px] text-gray-400">Pickup location</label>
+              <select className="input-field w-full" value={pickup?.location_id || ""} onChange={(e) => pickPickup(pickupLocations.find((p: any) => p.location_id === e.target.value))}>
+                {pickupLocations.map((loc: any) => <option key={loc.location_id} value={loc.location_id}>{loc.label} · {loc.available} avail</option>)}
+              </select>
+            </div>
+            <div>
               <label className="mb-1 block text-[11px] text-gray-400">Delivery destination</label>
               <div className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${destination ? "border-cyan-500/50 bg-cyan-500/5 text-cyan-300" : "border-steel/50 bg-black/20 text-gray-500"}`}>
                 <MapPin size={13} />
                 {destination ? `${destination.label} · R${destination.row} C${destination.col}` : "Click a marker on the map"}
               </div>
+              <select className="input-field w-full" value={destination?.zone_id || ""} onChange={(e) => pickDestination(locations.find((l) => l.zone_id === e.target.value) || locations.find((l) => l.label === e.target.value)!)}>
+                <option value="">Select destination…</option>
+                {locations.map((loc) => <option key={loc.zone_id || loc.label} value={loc.zone_id || loc.label}>{loc.label}</option>)}
+              </select>
               <div className="mt-2 grid grid-cols-2 gap-1.5">
                 {locations.map((loc) => (
                   <button
@@ -273,9 +316,12 @@ export default function WarehousePage() {
               </div>
             )}
 
-            <Btn onClick={handleCreate} full variant="primary" icon={<Plus size={16} />} disabled={creating || !product || !destination || !connected}>
+            <div className="flex gap-2">
+            <Btn onClick={resetRequest} variant="ghost">Reset</Btn>
+            <Btn onClick={handleCreate} full variant="primary" icon={<Plus size={16} />} disabled={creating || !product || !pickup || !destination || !connected}>
               {creating ? "Creating…" : "Confirm Delivery"}
             </Btn>
+            </div>
             <div className="text-center text-[10px] text-gray-500">
               Robot assignment uses the backend bidding/allocation engine.
             </div>

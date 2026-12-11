@@ -24,6 +24,7 @@ export interface WarehouseDestination {
   z: number
   row: number
   col: number
+  short_label?: string
 }
 
 interface Warehouse2DProps {
@@ -31,7 +32,10 @@ interface Warehouse2DProps {
   /** Tight layout used inside panels (Failure Lab). */
   compact?: boolean
   destinations?: WarehouseDestination[]
+  pickupLocations?: WarehouseDestination[]
+  activePickup?: { label: string; row: number; col: number } | null
   activeDestination?: { label: string; row: number; col: number } | null
+  onPickPickup?: (location: WarehouseDestination) => void
   onPickDestination?: (destination: WarehouseDestination) => void
   onSelectRobot?: (robotId: string) => void
   showLegend?: boolean
@@ -41,7 +45,10 @@ export default function Warehouse2D({
   className = "",
   compact = false,
   destinations = [],
+  pickupLocations = [],
+  activePickup = null,
   activeDestination = null,
+  onPickPickup,
   onPickDestination,
   onSelectRobot,
   showLegend = true,
@@ -217,6 +224,21 @@ export default function Warehouse2D({
         })}
 
         {/* Clickable delivery destinations supplied by /api/locations */}
+        {pickupLocations.map((location) => {
+          const { sx, sy } = cellToSvg(location.row, location.col)
+          const active = activePickup?.row === location.row && activePickup?.col === location.col
+          return (
+            <g key={`pickup-${location.zone_id || location.label}`} onClick={() => onPickPickup?.(location)} style={{ cursor: onPickPickup ? "pointer" : "default" }}>
+              <circle cx={sx} cy={sy} r={markerSize} fill={active ? "rgba(251,191,36,0.45)" : "rgba(251,191,36,0.16)"} stroke="#fbbf24" strokeWidth={active ? 3 : 1.5} />
+              <path d={`M ${sx - 5} ${sy} L ${sx} ${sy - 5} L ${sx + 5} ${sy} L ${sx} ${sy + 5} Z`} fill="#fde68a" />
+              <text x={sx} y={sy - markerSize - 5} textAnchor="middle" fontSize={compact ? 9 : 11} fontWeight={700} fill="#fde68a" style={{ paintOrder: "stroke", stroke: "#0d1117", strokeWidth: 3 }}>
+                {location.short_label || location.label}
+              </text>
+            </g>
+          )
+        })}
+
+        {/* Clickable delivery destinations supplied by /api/locations */}
         {destinations.map((destination) => {
           const { sx, sy } = cellToSvg(destination.row, destination.col)
           const isActive = activeDestination?.row === destination.row && activeDestination?.col === destination.col
@@ -254,6 +276,10 @@ export default function Warehouse2D({
               </text>
             </g>
           )
+        })()}
+        {activePickup && (() => {
+          const { sx, sy } = cellToSvg(activePickup.row, activePickup.col)
+          return <circle cx={sx} cy={sy} r={markerSize + 5} fill="none" stroke="#fbbf24" strokeWidth={2.5} strokeDasharray="5 4" pointerEvents="none" />
         })()}
 
         {/* Navigation routes (real backend paths) */}

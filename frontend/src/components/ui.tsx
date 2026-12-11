@@ -59,10 +59,12 @@ export function StatCard({ title, value, sub, color = "cyan", trend }: { title: 
   )
 }
 
-export function InputField({ value, onChange, type = "text", className = "" }: { value: string | number; onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void; type?: string; className?: string }) {
+export function InputField({ value, onChange, type = "text", className = "", min, max }: { value: string | number; onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void; type?: string; className?: string; min?: string | number; max?: string | number }) {
   return (
     <input
       type={type}
+      min={min}
+      max={max}
       value={value == null ? "" : value}
       onChange={onChange as any}
       className={`w-full bg-graphite/60 border border-steel/50 rounded-lg px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-colors ${className}`}

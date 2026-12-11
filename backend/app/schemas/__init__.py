@@ -115,6 +115,8 @@ class DeliveryCreate(BaseModel):
     destination_col: Optional[int] = None
     destination_label: Optional[str] = None  # e.g. "DELIVERY-ZONE-01"
     destination_method: str = "manual"  # manual, predefined, coordinates
+    pickup_location_id: Optional[str] = None
+    pickup_item_id: Optional[str] = None
     # Optional explicit inventory item chosen by the operator. When omitted the
     # engine keeps its existing category/availability lookup.
     item_id: Optional[str] = None
