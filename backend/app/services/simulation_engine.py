@@ -540,6 +540,7 @@ class SimulationEngine:
                 "pickup_level": None,
                 "item_id": delivery.get("item_id"),
                 "assigned_robot_id": None,
+                "assigned_robot_ids": [],
                 "last_robot_id": None,
                 "created_at": now_iso(),
                 "started_at": None,
@@ -562,9 +563,14 @@ class SimulationEngine:
             if task["status"] in ("COMPLETED", "CANCELLED"):
                 return False
 
-            robot_id = task.get("assigned_robot_id")
-            if robot_id and robot_id in self.agents:
-                agent = self.agents[robot_id]
+            robot_ids = list(task.get("assigned_robot_ids") or [])
+            if not robot_ids and task.get("assigned_robot_id"):
+                robot_ids = [task["assigned_robot_id"]]
+            robot_id = robot_ids[0] if robot_ids else None
+            for assigned_id in robot_ids:
+                if assigned_id not in self.agents:
+                    continue
+                agent = self.agents[assigned_id]
                 if agent.current_task_id == task_id:
                     agent.current_task_id = None
                     agent.cargo_id = None
@@ -574,10 +580,11 @@ class SimulationEngine:
                     agent.delivery_label = None
                     agent.clear_route()
                     agent.set_state("IDLE")
-                self.reservation_table.release_all_for_robot(robot_id)
+                self.reservation_table.release_all_for_robot(assigned_id)
 
             task["status"] = "CANCELLED"
             task["assigned_robot_id"] = None
+            task["assigned_robot_ids"] = []
             task["waiting_for_inventory"] = False
             self.interrupted_task_ids.discard(task_id)
             self._log_event("TASK_CANCELLED", task_id=task_id,
@@ -734,6 +741,7 @@ class SimulationEngine:
         # Assign
         task["status"] = "ASSIGNED"
         task["assigned_robot_id"] = winner.robot_id
+        task["assigned_robot_ids"] = [winner.robot_id]
         task["started_at"] = now_iso()
         task["pickup_rack_id"] = task.get("pickup_rack_id") or task.get("rack_id")
         task["pickup_level"] = task.get("pickup_level") or task.get("level")

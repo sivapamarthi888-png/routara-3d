@@ -554,6 +554,7 @@ def test_centralized_normal_assigns_one_robot_and_completes():
         assert snapshot["task_assignment"] == "Single assignment"
         assert snapshot["collision"] == "No"
         assert snapshot["delivery_result"] == "Completed"
+        assert task["assigned_robot_ids"] == [snapshot["assigned_robots"][0]]
         busy = [a for a in eng.agents.values() if a.current_task_id == task_id]
         assert busy == []
     finally:
