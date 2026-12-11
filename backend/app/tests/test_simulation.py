@@ -362,6 +362,100 @@ def _place_single_order(eng: SimulationEngine) -> str:
     })
 
 
+def test_decentralized_eligibility_and_bid_tie():
+    eng = _fleet_engine("DECENTRALIZED")
+    agent = eng.agents["AMR-01"]
+    task = {"task_id": "test", "pickup_row": 27, "pickup_col": 7,
+            "delivery_row": 2, "delivery_col": 11, "weight": agent.load_capacity}
+    assert agent.compute_bid(task, eng.grid)["feasible"]
+    assert "exceeds capacity" in agent.compute_bid({**task, "weight": agent.load_capacity + 0.01}, eng.grid)["reason"]
+    assert "No path" in agent.compute_bid({**task, "pickup_row": 10, "pickup_col": 4}, eng.grid)["reason"]
+    agent.battery = agent.delivery_battery_reserve
+    assert "reserve" in agent.compute_bid(task, eng.grid)["reason"]
+    agent.set_state("CHARGING")
+    assert "CHARGING" in agent.compute_bid(task, eng.grid)["reason"]
+    agent.set_state("MAINTENANCE")
+    assert not agent.compute_bid(task, eng.grid)["feasible"]
+    assert select_best_bid([
+        {"robot_id": "C", "bid_score": 0.2, "feasible": True},
+        {"robot_id": "B", "bid_score": 0.1, "feasible": True},
+        {"robot_id": "A", "bid_score": 0.1, "feasible": True},
+        {"robot_id": "D", "bid_score": float("nan"), "feasible": True},
+    ])["robot_id"] == "A"
+
+
+def test_sequential_auction_requires_confirmed_owner_and_version():
+    eng = _fleet_engine("DECENTRALIZED")
+    first_id, second_id = _place_single_order(eng), _place_single_order(eng)
+    eng._process_pending_tasks()
+    first, second = eng.tasks[first_id], eng.tasks[second_id]
+    owner = eng.agents[first["assigned_robot_id"]]
+    assert first["ownership"]["owner_robot_id"] == owner.robot_id
+    assert owner.robot_id in first["ownership"]["acknowledged_by"]
+    assert first["assigned_robot_id"] != second["assigned_robot_id"]
+    first_report = next(b for b in second["bids"] if b["robot_id"] == owner.robot_id)
+    assert not first_report["feasible"]
+    version = first["ownership"]["version"]
+    assert owner.acknowledge_assignment(first_id, version + 1)
+    assert not owner.acknowledge_assignment(first_id, version)
+    eng._execute_task_step(owner)
+    assert first["status"] == "ASSIGNED"
+    rogue = next(a for a in eng.agents.values() if not a.current_task_id)
+    rogue.current_task_id = first_id
+    rogue.assign_route([(rogue.row, rogue.col)])
+    eng._execute_task_step(rogue)
+    assert rogue.route_index == 0
+
+
+@pytest.mark.parametrize(("rack_id", "zone_id"), [
+    ("RACK-C-02", "BUFFER-LEFT"), ("RACK-D-01", "BUFFER-RIGHT"),
+])
+def test_post_delivery_uses_middle_buffers(rack_id, zone_id):
+    eng = _fleet_engine("DECENTRALIZED")
+    assert len(eng.grid.racks) == 12
+    assert len([z for z in eng.grid.zones.values() if z.zone_type == "buffer"]) == 2
+    assert not any(z["zone_id"].startswith("BUFFER") for z in eng.grid.get_valid_destinations())
+    agent = eng.agents["AMR-01"]
+    task_id = _place_single_order(eng)
+    task = eng.tasks[task_id]
+    task["rack_id"] = rack_id
+    agent.current_task_id = task_id
+    agent.set_position(task["delivery_row"], task["delivery_col"])
+    eng._complete_delivery(agent)
+    assert agent.state == "RETURNING_TO_BUFFER"
+    eng.set_speed(4.0)
+    for _ in range(600):
+        eng._execute_task_step(agent)
+        if agent.state == "IDLE":
+            break
+    zone = eng.grid.zones[zone_id]
+    assert agent.state == "IDLE"
+    assert zone.grid_row_min <= agent.row <= zone.grid_row_max
+    assert zone.grid_col_min <= agent.col <= zone.grid_col_max
+
+
+def test_low_battery_moves_to_charger_before_charging():
+    eng = _fleet_engine("DECENTRALIZED")
+    eng.charging_stations = [dict(station) for station in eng.grid.charging_stations]
+    agent = eng.agents["AMR-01"]
+    task_id = _place_single_order(eng)
+    agent.current_task_id = task_id
+    agent.battery = 20
+    eng._complete_delivery(agent)
+    assert agent.state == "MOVING_TO_CHARGER"
+    eng.set_speed(4.0)
+    while agent.has_route():
+        eng._execute_charging(agent)
+        assert agent.battery <= 20
+    assert agent.state == "CHARGING"
+    for _ in range(100):
+        eng._execute_charging(agent)
+        if agent.state == "IDLE":
+            break
+    assert agent.state == "IDLE"
+    assert agent.battery >= 99.5
+
+
 @pytest.mark.parametrize("mode", ["CENTRALIZED", "DECENTRALIZED"])
 def test_single_order_moves_exactly_one_robot(mode):
     """One delivery must produce one winner and one active route — never a fleet stampede."""

@@ -80,6 +80,10 @@ export interface Task {
   destination_label: string | null
   assigned_robot_id: string | null
   assigned_robot_ids?: string[] | null
+  ownership?: { task_id: string; owner_robot_id: string; version: number; acknowledged_by: string[] }
+  bids?: { robot_id: string; feasible: boolean; reason?: string; bid_score?: number; bid_factors?: Record<string, number> }[]
+  allocation_reason?: string | null
+  package_collected_at?: string
   collision?: boolean
   duplicate_assignment?: boolean
   route: number[][] | string | null

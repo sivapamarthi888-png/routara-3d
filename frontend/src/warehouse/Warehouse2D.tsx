@@ -1,4 +1,4 @@
-import { useMemo } from "react"
+import { useId, useMemo } from "react"
 import { useSimStore } from "@/store/simulation"
 import { robotColor } from "@/lib/robotVisuals"
 import type { Robot } from "@/types"
@@ -6,6 +6,7 @@ import {
   CELL_PX,
   CHARGING_STATIONS,
   GRID_PX,
+  GRID_WIDTH_PX,
   LAYOUT_ZONES,
   RACK_BLOCKS,
   SUPPORT_COLUMNS,
@@ -19,6 +20,9 @@ import {
 
 export interface WarehouseDestination {
   zone_id?: string
+  location_id?: string
+  item_id?: string
+  rack_id?: string
   label: string
   x: number
   z: number
@@ -53,6 +57,7 @@ export default function Warehouse2D({
   onSelectRobot,
   showLegend = true,
 }: Warehouse2DProps) {
+  const floorId = useId()
   const robots = useSimStore((s) => s.robots)
   const selectedRobot = useSimStore((s) => s.selectedRobot)
   const showPaths = useSimStore((s) => s.showPaths)
@@ -91,27 +96,26 @@ export default function Warehouse2D({
   return (
     <div className={`relative h-full w-full overflow-hidden rounded-lg border border-steel/40 bg-[#0d1117] ${className}`}>
       <svg
-        viewBox={`0 0 ${GRID_PX} ${GRID_PX}`}
+        viewBox={`0 0 ${GRID_WIDTH_PX} ${GRID_PX}`}
         className="h-full w-full"
         preserveAspectRatio="xMidYMid meet"
-        role="img"
+        role="group"
         aria-label="Live 2D warehouse map with autonomous robots"
       >
         <defs>
-          <pattern id="routara-floor" width={CELL_PX * 2} height={CELL_PX * 2} patternUnits="userSpaceOnUse">
+          <pattern id={floorId} width={CELL_PX * 2} height={CELL_PX * 2} patternUnits="userSpaceOnUse">
             <rect width={CELL_PX * 2} height={CELL_PX * 2} fill="#0d151f" />
             <path d={`M ${CELL_PX * 2} 0 L 0 0 0 ${CELL_PX * 2}`} fill="none" stroke="#172332" strokeWidth="1" />
           </pattern>
         </defs>
 
         {/* Floor + generous interior margin */}
-        <rect x={0} y={0} width={GRID_PX} height={GRID_PX} fill="url(#routara-floor)" />
-        <rect x={20} y={20} width={GRID_PX - 40} height={GRID_PX - 40} rx={8} fill="none" stroke="#526174" strokeWidth={3} />
-        <rect x={28} y={28} width={GRID_PX - 56} height={GRID_PX - 56} rx={5} fill="none" stroke="#263548" strokeWidth={1} />
+        <rect x={0} y={0} width={GRID_WIDTH_PX} height={GRID_PX} fill={`url(#${floorId})`} />
+        <rect x={20} y={20} width={GRID_WIDTH_PX - 40} height={GRID_PX - 40} rx={8} fill="none" stroke="#526174" strokeWidth={3} />
 
         {/* Clear circulation aisles */}
         <g opacity={0.72}>
-          <rect x={CELL_PX} y={13 * CELL_PX} width={GRID_PX - 2 * CELL_PX} height={3 * CELL_PX} fill="#132131" />
+          <rect x={CELL_PX} y={13 * CELL_PX} width={GRID_WIDTH_PX - 2 * CELL_PX} height={3 * CELL_PX} fill="#132131" />
            {[7, 14, 21, 28, 35].map((col) => (
             <rect key={col} x={col * CELL_PX} y={CELL_PX} width={2 * CELL_PX} height={GRID_PX - 2 * CELL_PX} fill="#132131" />
           ))}
@@ -226,7 +230,12 @@ export default function Warehouse2D({
           const active = activePickup?.row === location.row && activePickup?.col === location.col
           const mapLabel = (location.short_label || location.label).replace(/^Storage Rack\s+/i, "")
           return (
-            <g key={`pickup-${location.zone_id || location.label}`} tabIndex={onPickPickup ? 0 : undefined} role={onPickPickup ? "button" : undefined} aria-label={`Select pickup ${location.label}`} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onPickPickup?.(location) }} onClick={() => { onPickPickup?.(location); window.dispatchEvent(new CustomEvent("routara-pickup-selected", { detail: location })) }} style={{ cursor: onPickPickup ? "pointer" : "default" }}>
+            <g key={`pickup-${location.location_id || location.label}`} tabIndex={onPickPickup ? 0 : undefined} role={onPickPickup ? "button" : undefined} aria-pressed={onPickPickup ? active : undefined} aria-label={`Select pickup ${location.label}`} onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault()
+                onPickPickup?.(location)
+              }
+            }} onClick={() => onPickPickup?.(location)} className="cursor-pointer hover:brightness-150 focus-visible:brightness-150">
               <title>{location.label}</title>
               <circle cx={sx} cy={sy} r={markerSize} fill={active ? "rgba(251,191,36,0.45)" : "rgba(251,191,36,0.16)"} stroke="#fbbf24" strokeWidth={active ? 3 : 1.5} />
               <path d={`M ${sx - 5} ${sy} L ${sx} ${sy - 5} L ${sx + 5} ${sy} L ${sx} ${sy + 5} Z`} fill="#fde68a" />
@@ -244,11 +253,18 @@ export default function Warehouse2D({
           return (
             <g
               key={destination.zone_id || destination.label}
-              onClick={() => { onPickDestination?.(destination); window.dispatchEvent(new CustomEvent("routara-destination-selected", { detail: destination })) }}
+              onClick={() => onPickDestination?.(destination)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault()
+                  onPickDestination?.(destination)
+                }
+              }}
               tabIndex={onPickDestination ? 0 : undefined}
               role={onPickDestination ? "button" : undefined}
               aria-label={`Select destination ${destination.label}`}
-              style={{ cursor: onPickDestination ? "pointer" : "default" }}
+              aria-pressed={onPickDestination ? isActive : undefined}
+              className="cursor-pointer hover:brightness-150 focus-visible:brightness-150"
             >
               <title>{destination.label}</title>
               <circle cx={sx} cy={sy} r={markerSize} fill={isActive ? "rgba(0,212,255,0.45)" : "rgba(0,212,255,0.14)"} stroke="#00d4ff" strokeWidth={isActive ? 3 : 1.5} />

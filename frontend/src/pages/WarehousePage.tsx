@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { useSimStore, type ConnectionState } from "@/store/simulation"
 import Warehouse2D, { RobotTelemetry, type WarehouseDestination } from "@/warehouse/Warehouse2D"
-import { createDelivery, listInventory, listLocations, listWarehouseLocations } from "@/services/api"
+import InteractiveWarehouse from "@/warehouse/WarehouseScene"
+import CameraButtons from "@/warehouse/CameraButtons"
+import { createDelivery, listInventory, listWarehouseLocations } from "@/services/api"
 import { robotColor } from "@/lib/robotVisuals"
 import { Panel, Btn, SectionTitle, Divider } from "@/components/ui"
 import type { InventoryItem } from "@/types"
@@ -16,6 +18,15 @@ const CONNECTION_META: Record<ConnectionState, { label: string; dot: string; tex
   connecting: { label: "Connecting", dot: "bg-amber-400 animate-pulse", text: "text-amber-400", border: "border-amber-500/40 bg-amber-500/5" },
   reconnecting: { label: "Reconnecting", dot: "bg-amber-400 animate-pulse", text: "text-amber-400", border: "border-amber-500/40 bg-amber-500/5" },
   disconnected: { label: "Disconnected", dot: "bg-rose-500", text: "text-rose-400", border: "border-rose-500/40 bg-rose-500/5" },
+}
+
+const DELIVERY_PROGRESS: Record<string, string> = {
+  ASSIGNED: "Assigned",
+  MOVING_TO_PICKUP: "Travelling to pickup",
+  PICKING: "Collecting package",
+  MOVING_TO_DELIVERY: "Travelling to delivery",
+  DELIVERING: "Unloading package",
+  COMPLETED: "Completed",
 }
 
 const stateText = (state: string) => {
@@ -43,6 +54,7 @@ const eventColor = (type: string) => {
 }
 
 export default function WarehousePage() {
+  const [view, setView] = useState<"2D" | "3D">("2D")
   const navigate = useNavigate()
   const {
     robots, tasks, sim, connected, connectionState, simSpeed, setSpeed,
@@ -56,37 +68,24 @@ export default function WarehousePage() {
   const [selectedItemId, setSelectedItemId] = useState("")
   const [quantity, setQuantity] = useState("1")
   const [priority, setPriority] = useState(3)
+  const [deadline, setDeadline] = useState("")
   const [destination, setDestination] = useState<WarehouseDestination | null>(null)
-  const [pickup, setPickup] = useState<any>(null)
+  const [pickup, setPickup] = useState<WarehouseDestination | null>(null)
   const [creating, setCreating] = useState(false)
   const [trackedTaskId, setTrackedTaskId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    listLocations().then((rows) => setLocations(rows || [])).catch(() => {})
     listWarehouseLocations().then((data) => {
       setPickupLocations(data?.pickup || [])
-      if (data?.pickup?.length) setPickup((current: any) => current || data.pickup[0])
-      if (data?.destinations?.length) setLocations(data.destinations)
+      setLocations((data?.destinations || []).filter((location: WarehouseDestination) => !location.zone_id?.startsWith("BUFFER")))
     }).catch(() => {})
     listInventory().then((rows) => setInventoryFallback(rows || [])).catch(() => {})
   }, [])
 
-  // The 2D map and 3D scene publish the same location-selection events so
-  // either view can drive this single delivery form.
-  useEffect(() => {
-    const onPickup = (e: Event) => pickPickup((e as CustomEvent).detail)
-    const onDestination = (e: Event) => pickDestination((e as CustomEvent).detail)
-    window.addEventListener("routara-pickup-selected", onPickup)
-    window.addEventListener("routara-destination-selected", onDestination)
-    return () => {
-      window.removeEventListener("routara-pickup-selected", onPickup)
-      window.removeEventListener("routara-destination-selected", onDestination)
-    }
-  }, [])
 
   const inventory: InventoryItem[] = sim?.inventory?.length ? sim.inventory : inventoryFallback
-  const product = inventory.find((item) => item.item_id === selectedItemId) || inventory[0] || null
+  const product = inventory.find((item) => item.item_id === selectedItemId) || null
 
   useEffect(() => {
     if (!selectedItemId && inventory.length > 0) setSelectedItemId(inventory[0].item_id)
@@ -136,7 +135,8 @@ export default function WarehousePage() {
     setDestination(dest)
     setError(null)
   }
-  const pickPickup = (loc: any) => {
+  const pickPickup = (loc?: WarehouseDestination) => {
+    if (!loc) return
     setPickup(loc)
     if (loc.item_id) setSelectedItemId(loc.item_id)
     setError(null)
@@ -144,14 +144,15 @@ export default function WarehousePage() {
   const resetRequest = () => {
     setQuantity("1")
     setPriority(3)
+    setDeadline("")
     setDestination(null)
     if (pickupLocations.length) pickPickup(pickupLocations[0])
     setError(null)
   }
 
   const handleCreate = async () => {
-    if (!product) {
-      setError("No inventory is available from the backend.")
+    if (!product || !pickup || pickup.item_id !== product.item_id) {
+      setError("Select a pickup with available inventory.")
       return
     }
     if (!destination) {
@@ -172,6 +173,7 @@ export default function WarehousePage() {
         quantity: parsedQuantity,
         weight: (product.weight_per_unit || 1) * parsedQuantity,
         priority,
+        deadline: deadline ? new Date(deadline).toISOString() : undefined,
         destination_x: destination.x,
         destination_z: destination.z,
         destination_row: destination.row,
@@ -191,11 +193,21 @@ export default function WarehousePage() {
   }
 
   return (
-    <div className="h-full w-full flex flex-col overflow-hidden bg-graphite">
-      <div className="flex-1 flex min-h-0">
+    <div className="h-full w-full flex flex-col overflow-auto bg-graphite">
+      <div className="flex-1 flex flex-col lg:flex-row lg:min-h-0">
         {/* Map */}
-        <div className="flex-1 min-w-0 relative p-3">
-          <Warehouse2D
+        <div className="flex-1 min-w-0 p-3 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {(["2D", "3D"] as const).map((mode) => (
+              <button type="button" key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}
+                className={`rounded border px-3 py-2 text-sm focus-visible:outline focus-visible:outline-cyan-300 ${view === mode ? "border-cyan-400 text-cyan-300" : "border-steel text-gray-300"}`}>
+                {mode} warehouse
+              </button>
+            ))}
+            <span className="text-sm text-gray-400">Select a pickup, then a destination.</span>
+          </div>
+          <div className="relative min-h-[420px] flex-1 rounded-lg overflow-hidden">
+          {view === "2D" ? <Warehouse2D
             className="h-full w-full"
             destinations={locations}
             pickupLocations={pickupLocations}
@@ -203,7 +215,15 @@ export default function WarehousePage() {
             activeDestination={destination}
             onPickPickup={pickPickup}
             onPickDestination={pickDestination}
-          />
+          /> : <>
+            <InteractiveWarehouse selection={{
+              pickup: pickupLocations,
+              destination: locations,
+              selected: { pickup: pickup?.location_id, destination: destination?.location_id || destination?.zone_id },
+              pick: (kind, location) => kind === "pickup" ? pickPickup(location) : pickDestination(location),
+            }} />
+            <div className="absolute bottom-2 left-2 z-20"><CameraButtons /></div>
+          </>}
 
           {/* Warehouse status overlay */}
           <div className="pointer-events-none absolute left-5 top-5 z-20 flex flex-col gap-2">
@@ -221,10 +241,11 @@ export default function WarehousePage() {
               click a robot or a delivery marker
             </div>
           </div>
+          </div>
         </div>
 
         {/* Control panel */}
-        <aside className="w-[23rem] max-w-full shrink-0 overflow-y-auto border-l border-steel/40 bg-graphite/95 p-4 space-y-4">
+        <aside className="w-full lg:w-[23rem] shrink-0 lg:overflow-y-auto border-l border-steel/40 bg-graphite/95 p-4 space-y-4">
           <div className="flex items-center gap-2">
             <div className={`h-2 w-2 rounded-full ${meta.dot}`} />
             <span className="text-xs font-bold uppercase tracking-wider text-cyan-400">2D Operational Warehouse</span>
@@ -290,7 +311,7 @@ export default function WarehousePage() {
 
             <div>
               <label className="mb-1 block text-[11px] text-gray-400">Pickup location</label>
-              <select className="input-field w-full" value={pickup?.location_id || ""} onChange={(e) => pickPickup(pickupLocations.find((p: any) => p.location_id === e.target.value))}>
+              <select aria-label="Pickup location" className="input-field w-full" value={pickup?.location_id || ""} onChange={(e) => pickPickup(pickupLocations.find((p: any) => p.location_id === e.target.value))}>
                 {pickupLocations.map((loc: any) => <option key={loc.location_id} value={loc.location_id}>{loc.label} · {loc.available} avail</option>)}
               </select>
             </div>
@@ -300,7 +321,10 @@ export default function WarehousePage() {
                 <MapPin size={13} />
                 {destination ? `${destination.label} · R${destination.row} C${destination.col}` : "Click a marker on the map"}
               </div>
-              <select className="input-field w-full" value={destination?.zone_id || ""} onChange={(e) => pickDestination(locations.find((l) => l.zone_id === e.target.value) || locations.find((l) => l.label === e.target.value)!)}>
+              <select aria-label="Delivery destination" className="input-field w-full" value={destination?.zone_id || ""} onChange={(e) => {
+                setDestination(locations.find((l) => l.zone_id === e.target.value) || null)
+                setError(null)
+              }}>
                 <option value="">Select destination…</option>
                 {locations.map((loc) => <option key={loc.zone_id || loc.label} value={loc.zone_id || loc.label}>{loc.label}</option>)}
               </select>
@@ -322,6 +346,10 @@ export default function WarehousePage() {
               </div>
             </div>
 
+            <label className="block text-[11px] text-gray-400">
+              Deadline (optional)
+              <input className="input-field mt-1 w-full" type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
+            </label>
             {error && (
               <div className="flex items-start gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-[11px] text-rose-300">
                 <AlertTriangle size={13} className="mt-0.5 shrink-0" />
@@ -346,7 +374,8 @@ export default function WarehousePage() {
               <Panel className="p-3 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-xs text-cyan-300">{trackedTask.task_id}</span>
-                  <span className={`text-[10px] font-semibold ${stateText(trackedTask.status)}`}>{trackedTask.status}</span>
+                  <span className={`text-[10px] font-semibold ${stateText(trackedTask.status)}`}>{DELIVERY_PROGRESS[trackedTask.status] || trackedTask.status}</span>
+                  {trackedTask.package_collected_at && <span className="text-[10px] text-emerald-300">Package collected</span>}
                 </div>
                 <div className="text-[11px] text-gray-400">
                   {trackedTask.cargo_name} ×{trackedTask.quantity} → {trackedTask.destination_label || `R${trackedTask.destination_row} C${trackedTask.destination_col}`}
@@ -381,6 +410,25 @@ export default function WarehousePage() {
                   <span>Remaining <span className="font-mono text-gray-300">{assignedRobot?.remaining_distance != null ? `${assignedRobot.remaining_distance.toFixed(1)}m` : "—"}</span></span>
                 </div>
 
+                {trackedTask.ownership && (
+                  <div className="rounded border border-cyan-500/30 p-2 text-xs text-gray-300">
+                    Owner: {trackedTask.ownership.owner_robot_id} · assignment v{trackedTask.ownership.version}
+                    <div>Acknowledged by {trackedTask.ownership.acknowledged_by.join(", ")}</div>
+                  </div>
+                )}
+                {trackedTask.allocation_reason && <p className="text-xs text-amber-300">{trackedTask.allocation_reason}</p>}
+                {!!trackedTask.bids?.length && (
+                  <div className="space-y-1 text-xs text-gray-400">
+                    <p>Decentralized allocation simulation · lowest estimated cost wins</p>
+                    <p>Cost = 45% distance + 25% energy + 15% workload + 15% congestion (normalized). Ties use robot ID.</p>
+                    {trackedTask.bids.map((bid) => (
+                      <div key={bid.robot_id} className="rounded border border-steel/40 p-2">
+                        <strong>{bid.robot_id}</strong> · {bid.feasible ? `Eligible · cost ${bid.bid_score}` : bid.reason}
+                        {bid.feasible && <div>{Object.entries(bid.bid_factors || {}).map(([factor, value]) => `${factor}: ${value}`).join(" · ")}</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {bids.length > 0 && (
                   <div className="max-h-24 space-y-0.5 overflow-y-auto rounded border border-steel/30 bg-black/30 p-1.5 font-mono text-[9px]">
                     {bids.map((e, i) => (

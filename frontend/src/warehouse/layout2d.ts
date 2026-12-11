@@ -9,6 +9,7 @@ export const GRID_ROWS = 30
 export const GRID_COLS = 45
 export const CELL_PX = 40
 export const GRID_PX = GRID_ROWS * CELL_PX
+export const GRID_WIDTH_PX = GRID_COLS * CELL_PX
 export const WORLD_MIN = -45
 export const WORLD_MAX = 45
 
@@ -35,10 +36,9 @@ export interface LayoutZone extends LayoutRect {
 
 /** Convert backend world coordinates into SVG pixels. */
 export function worldToSvg(x: number, z: number): { sx: number; sy: number } {
-  const span = WORLD_MAX - WORLD_MIN
   return {
-    sx: ((x - WORLD_MIN) / span) * GRID_PX,
-    sy: ((z - WORLD_MIN) / span) * GRID_PX,
+    sx: (x + GRID_COLS) * CELL_PX / 2,
+    sy: (z + GRID_ROWS) * CELL_PX / 2,
   }
 }
 
@@ -82,8 +82,8 @@ export const LAYOUT_ZONES: LayoutZone[] = [
   { id: "PACKING-ZONE", label: "PACKING", kind: "pickup", rowMin: 26, rowMax: 28, colMin: 2, colMax: 7, labelRow: 25, labelCol: 4 },
   { id: "DISPATCH-ZONE", label: "DISPATCH", kind: "delivery", rowMin: 26, rowMax: 28, colMin: 23, colMax: 28, labelRow: 25, labelCol: 25 },
   { id: "CHARGING-ZONE", label: "CHARGING", kind: "charging", rowMin: 27, rowMax: 28, colMin: 12, colMax: 15, labelRow: 25, labelCol: 13 },
-  { id: "BUFFER-LEFT", label: "BUFFER", kind: "buffer", rowMin: 25, rowMax: 28, colMin: 1, colMax: 2, labelRow: 24, labelCol: 1 },
-  { id: "BUFFER-RIGHT", label: "BUFFER", kind: "buffer", rowMin: 25, rowMax: 28, colMin: 41, colMax: 42, labelRow: 24, labelCol: 41 },
+  { id: "BUFFER-LEFT", label: "LEFT BUFFER", kind: "buffer", rowMin: 13, rowMax: 15, colMin: 1, colMax: 2, labelRow: 14, labelCol: 1.5 },
+  { id: "BUFFER-RIGHT", label: "RIGHT BUFFER", kind: "buffer", rowMin: 13, rowMax: 15, colMin: 42, colMax: 43, labelRow: 14, labelCol: 42.5 },
   { id: "RESTRICTED-HV", label: "RESTRICTED", kind: "restricted", rowMin: 2, rowMax: 4, colMin: 2, colMax: 4 },
 ]
 

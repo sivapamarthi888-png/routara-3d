@@ -269,7 +269,7 @@ export default function FailureLabPage() {
       <div className="grid lg:grid-cols-12 gap-6">
         {/* The warehouse gets the full row so the wide six-column layout remains readable. */}
         <div className="lg:col-span-12">
-          <Panel className="p-4 h-[680px] flex flex-col">
+          <Panel className="p-4 h-[clamp(380px,72vh,800px)] flex flex-col">
             <SectionTitle>Live 3D Warehouse</SectionTitle>
             <div className="flex-1 relative bg-black/40 rounded-lg border border-steel/40 overflow-hidden">
               <InteractiveWarehouse />
@@ -283,18 +283,28 @@ export default function FailureLabPage() {
 
         {/* Communication and metrics remain beside each other below the warehouse. */}
         <div className="contents">
-          <Panel className="p-4">
+          <Panel className="p-4 order-2 lg:col-span-6">
             <div className="flex items-center gap-2 mb-2">
               <Radio size={16} className="text-cyan-400" />
               <SectionTitle>Robot Communication</SectionTitle>
               <span className="ml-auto text-[10px] text-gray-500">live</span>
             </div>
+            {tracked && (
+              <div className="mb-2 flex flex-wrap items-center gap-2 rounded border border-cyan-500/30 p-2 text-xs text-gray-300">
+                <span>{tracked.task_id} · {tracked.status} · {tracked.assigned_robot_id || "Awaiting assignment"}</span>
+                <label className="flex items-center gap-1">
+                  <input type="checkbox" checked={trackOnly} onChange={(e) => setTrackOnly(e.target.checked)} />
+                  This delivery only
+                </label>
+                <button type="button" className="ml-auto" onClick={() => setSelectedTask(null)}>Stop tracking</button>
+              </div>
+            )}
             <div className="max-h-64 overflow-y-auto rounded-lg border border-steel/30 bg-black/40 p-2 space-y-1 font-mono text-[10px]">
               {feed.map((e, i) => <div key={`${e.timestamp}-${i}`} className="leading-snug"><span className="text-gray-600">[{new Date(e.timestamp).toLocaleTimeString()}]</span>{" "}<span className={commColor(e.event_type)}>{e.event_type}</span>{" "}{e.robot_id && <span className="text-cyan-300">{e.robot_id}</span>}{" "}<span className="text-gray-400">{e.description}</span></div>)}
               {feed.length === 0 && <div className="text-gray-500">Start a delivery to see live robot messages.</div>}
             </div>
           </Panel>
-          <Panel className="p-4 lg:col-span-12">
+          <Panel className="p-4 order-1 lg:col-span-12">
             <SectionTitle>Coordination Topology</SectionTitle>
             <div className="relative w-full h-[300px] bg-black/40 rounded-lg border border-steel/40">
               {/* links */}
@@ -341,7 +351,7 @@ export default function FailureLabPage() {
             </div>
           </Panel>
 
-          <Panel className="p-4">
+          <Panel className="p-4 order-2 lg:col-span-6">
             <SectionTitle>Live Metrics</SectionTitle>
             <div className="grid grid-cols-3 gap-3 mb-4">
               <StatCard title="Detection Time" value={(currentExp?.detection_time_ms ?? 0).toFixed(0) + " ms"} color="cyan" />
@@ -371,7 +381,7 @@ export default function FailureLabPage() {
             </div>
           </Panel>
 
-          <Panel className="p-4">
+          <Panel className="p-4 order-3 lg:col-span-12">
             <SectionTitle>Event Log</SectionTitle>
             <div className="max-h-64 overflow-y-auto space-y-1 font-mono text-xs bg-black/30 p-3 rounded border border-steel/30">
               {logs.map((l, i) => <div key={i}>{l}</div>)}
@@ -380,7 +390,7 @@ export default function FailureLabPage() {
           </Panel>
 
           {expA || expB ? (
-            <Panel className="p-4">
+            <Panel className="p-4 order-3 lg:col-span-12">
               <SectionTitle>Comparison Dashboard</SectionTitle>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs border-collapse">

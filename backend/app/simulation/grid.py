@@ -167,10 +167,10 @@ class WarehouseGrid:
                                26, 28, 23, 28, is_navigable=True))
 
         # Buffer zones at the far left/right. Robots wait here after delivery.
-        self._add_zone(ZoneDef("BUFFER-LEFT", "buffer", "Left Buffer", -43.0, 25.0, 6.0, 6.0,
-                               25, 28, 1, 2, is_navigable=True))
-        self._add_zone(ZoneDef("BUFFER-RIGHT", "buffer", "Right Buffer", 40.0, 25.0, 6.0, 6.0,
-                               25, 28, 41, 42, is_navigable=True))
+        self._add_zone(ZoneDef("BUFFER-LEFT", "buffer", "Left Buffer", -41.0, -1.0, 4.0, 6.0,
+                               13, 15, 1, 2, is_navigable=True))
+        self._add_zone(ZoneDef("BUFFER-RIGHT", "buffer", "Right Buffer", 41.0, -1.0, 4.0, 6.0,
+                               13, 15, 42, 43, is_navigable=True))
 
         # Restricted zone (high voltage) - off the aisles
         self._add_zone(ZoneDef("RESTRICTED-HV", "restricted", "Restricted - High Voltage", -38.0, -30.0, 6.0, 6.0,
@@ -194,8 +194,6 @@ class WarehouseGrid:
             {"zone_id": "DELIVERY-ZONE-06", "x": 34.0, "z": -25.0, "row": 2, "col": 39, "label": "DELIVERY-ZONE-06"},
             {"zone_id": "PACKING-ZONE", "x": -21.0, "z": 25.0, "row": 27, "col": 4, "label": "PACKING-ZONE"},
             {"zone_id": "DISPATCH-ZONE", "x": 21.0, "z": 25.0, "row": 27, "col": 25, "label": "DISPATCH-ZONE"},
-            {"zone_id": "BUFFER-LEFT", "x": -41.0, "z": 25.0, "row": 27, "col": 1, "label": "BUFFER-LEFT"},
-            {"zone_id": "BUFFER-RIGHT", "x": 41.0, "z": 25.0, "row": 27, "col": 42, "label": "BUFFER-RIGHT"},
         ]
 
         # Pickup zones
@@ -203,6 +201,8 @@ class WarehouseGrid:
             {"zone_id": "PICKUP-ZONE", "x": 0.0, "z": 26.0, "row": 27, "col": 14, "label": "PICKUP-ZONE"},
             {"zone_id": "PACKING-ZONE", "x": -26.0, "z": 24.0, "row": 27, "col": 4, "label": "PACKING-ZONE"},
         ]
+        for location in self.delivery_zones + self.pickup_zones:
+            location["x"], location["z"] = self.grid_to_world(location["row"], location["col"])
 
         # All non-obstacle interior cells are navigable
         for r in range(1, rows - 1):

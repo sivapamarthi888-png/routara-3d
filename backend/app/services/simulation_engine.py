@@ -84,7 +84,7 @@ def now_iso() -> str:
 class SimulationEngine:
     def __init__(self, mode: str = "DECENTRALIZED"):
         self.mode = mode  # "CENTRALIZED" or "DECENTRALIZED"
-        self.grid = WarehouseGrid(rows=30, cols=30, cell_size=CELL_SIZE)
+        self.grid = WarehouseGrid(cell_size=CELL_SIZE)
         self.reservation_table = ReservationTable(horizon=300)
 
         self.agents: Dict[str, RobotAgent] = {}
@@ -237,6 +237,10 @@ class SimulationEngine:
                 db.commit()
 
             # Seed charging stations
+            for item in db.query(InventoryItem).all():
+                item.x, item.z = self.grid.grid_to_world(item.grid_row, item.grid_col)
+            db.commit()
+
             if db.query(ChargingStation).count() == 0:
                 for cs in self.grid.charging_stations:
                     db.add(ChargingStation(**cs))
@@ -566,8 +570,6 @@ class SimulationEngine:
             self.tasks[task_id] = task
         self._log_event("TASK_CREATED", task_id=task_id,
                         description=f"New delivery {task_id}: {task['cargo_name']} x{task['quantity']} -> {task['destination_label']}")
-        self._log_event("TASK_ANNOUNCED", task_id=task_id,
-                        description=f"{task_id} announced to robot agents: pickup, delivery, priority {task['priority']}, weight {task['weight']}")
         return task_id
 
     def cancel_task(self, task_id: str) -> bool:
@@ -694,8 +696,10 @@ class SimulationEngine:
                 task["inventory_retry_at"] = now + 2.0
                 task["status"] = "PENDING"
             elif status == "BIDDING":
-                self._run_bidding_round(task)
-                continue
+                if now >= task.get("bid_retry_at", 0):
+                    task["status"] = "PENDING"
+                else:
+                    continue
 
             if task["status"] != "PENDING":
                 continue
@@ -726,7 +730,15 @@ class SimulationEngine:
         # dispatches the single best one. Decentralized mode: each agent bids
         # independently. Either way exactly one robot wins a single order.
         previous_robot = task.get("last_robot_id")
-        if previous_robot and len(agents) > 1:
+        decentralized = self.mode == "DECENTRALIZED"
+        if decentralized and not task.get("announced"):
+            task["announced"] = True
+            self._log_event("TASK_ANNOUNCED", task_id=task["task_id"], description=(
+                f"Pickup R{task['pickup_row']} C{task['pickup_col']} → {task['destination_label']}; "
+                f"priority {task['priority']}, load {task['weight']} kg"
+                + (f", deadline {task['deadline']}" if task.get("deadline") else "")
+            ))
+        if not decentralized and previous_robot and len(agents) > 1:
             # After a failure or collision handoff, prefer a *different* robot so
             # the operator can see the work actually being received elsewhere.
             others = [a for a in agents if a.robot_id != previous_robot]
@@ -739,26 +751,43 @@ class SimulationEngine:
         if self.mode == "CENTRALIZED" and winner is not None:
             self._log_event("CENTRAL_DISPATCH", task_id=task["task_id"],
                             description=f"Primary controller dispatched {task['task_id']} to {winner.robot_id}")
-        else:
-            task["bids"] = all_bids
+        elif decentralized:
+            reports = [{k: v for k, v in bid.items() if not k.startswith("path_")} for bid in all_bids]
+            changed = reports != task.get("bids")
+            task["bids"] = reports
             # Log bids (decentralized decision trace)
-            for b in all_bids:
+            for b in reports if changed else []:
+                detail = (f"estimated cost {b['bid_score']} · {b['bid_factors']}"
+                          if b["feasible"] else b["reason"])
                 self._log_event("BID_SUBMITTED", robot_id=b["robot_id"], task_id=task["task_id"],
-                                description=f"{b['robot_id']} bid score={b['bid_score']} dist={b['total_distance']} batt={b['battery_level']}% feasible={b['feasible']}",
+                                description=f"{b['robot_id']}: {detail}",
                                 data=json.dumps(b))
 
         if winner is None:
-            task["status"] = "WAITING_FOR_INVENTORY"  # no feasible robot
-            task["waiting_for_inventory"] = True
-            self._log_event("NO_FEASIBLE_ROBOT", task_id=task["task_id"],
-                            description=f"Task {task['task_id']}: no feasible robot bid")
+            task["status"] = "BIDDING" if decentralized else "WAITING_FOR_INVENTORY"
+            task["bid_retry_at"] = time.time() + 2
+            task["waiting_for_inventory"] = not decentralized
+            if not task.get("allocation_reason"):
+                self._log_event("NO_FEASIBLE_ROBOT", task_id=task["task_id"],
+                                description=f"Task {task['task_id']}: no feasible robot bid")
+            task["allocation_reason"] = "No eligible robot. Waiting to retry."
             return
 
+        task["allocation_reason"] = None
         # Assign
         task["status"] = "ASSIGNED"
         task["assignment_version"] = int(task.get("assignment_version", 0)) + 1
         task["assigned_robot_id"] = winner.robot_id
         task["assigned_robot_ids"] = [winner.robot_id]
+        if decentralized:
+            version = task["assignment_version"]
+            acknowledged = [a.robot_id for a in agents
+                            if a.communication_status != "offline" and a.state not in ("OFFLINE", "FAILED")
+                            and a.acknowledge_assignment(task["task_id"], version)]
+            task["ownership"] = {"task_id": task["task_id"], "owner_robot_id": winner.robot_id,
+                                 "version": version, "acknowledged_by": acknowledged}
+            self._log_event("ASSIGNMENT_ACKNOWLEDGED", robot_id=winner.robot_id, task_id=task["task_id"],
+                            description=f"Assignment v{version} acknowledged by {', '.join(acknowledged)}")
         task["started_at"] = now_iso()
         task["pickup_rack_id"] = task.get("pickup_rack_id") or task.get("rack_id")
         task["pickup_level"] = task.get("pickup_level") or task.get("level")
@@ -773,8 +802,9 @@ class SimulationEngine:
         reserved = self.reservation_table.reserve_path(winner.robot_id, full_path, start_t)
 
         winner.current_task_id = task["task_id"]
-        winner.cargo_id = task.get("cargo_name")
-        winner.cargo_quantity = task["quantity"]
+        if not decentralized:
+            winner.cargo_id = task.get("cargo_name")
+            winner.cargo_quantity = task["quantity"]
         winner.pickup_row, winner.pickup_col = task["pickup_row"], task["pickup_col"]
         winner.delivery_row, winner.delivery_col = task["delivery_row"], task["delivery_col"]
         winner.delivery_label = task["destination_label"]
@@ -787,8 +817,6 @@ class SimulationEngine:
 
         self._log_event("TASK_ASSIGNED", robot_id=winner.robot_id, task_id=task["task_id"],
                         description=f"Task {task['task_id']} assignment v{task['assignment_version']} confirmed for {winner.robot_id} (estimated cost {winning_bid['bid_score']})")
-        self._log_event("ASSIGNMENT_ACKNOWLEDGED", robot_id=winner.robot_id, task_id=task["task_id"],
-                        description=f"{winner.robot_id} acknowledged assignment v{task['assignment_version']}; stale versions will be ignored")
         if self._is_centralized_scenario() and task["task_id"] == self.scenario.get("task_id"):
             self._scenario_log(
                 f"Central controller assigned {task['task_id']} to exactly one robot: {winner.robot_id}",
@@ -820,18 +848,18 @@ class SimulationEngine:
             agent.idle_drain(DT * self.speed_multiplier)
 
             # low battery -> seek charging
-            if agent.needs_charging() and agent.state not in ("CHARGING",) and agent.current_task_id is None:
+            if agent.needs_charging() and agent.state not in ("CHARGING", "MOVING_TO_CHARGER") and agent.current_task_id is None:
                 self._send_to_charging(agent)
                 continue
 
-            if agent.state == "CHARGING":
+            if agent.state in ("CHARGING", "MOVING_TO_CHARGER"):
                 self._execute_charging(agent)
                 agent.heartbeat()
                 continue
 
             # Execute current task
             self._execute_task_step(agent)
-            if agent.state not in ("ASSIGNED", "MOVING_TO_PICKUP", "MOVING_TO_DELIVERY", "PICKING", "DELIVERING", "REROUTING"):
+            if agent.state not in ("ASSIGNED", "MOVING_TO_PICKUP", "MOVING_TO_DELIVERY", "PICKING", "DELIVERING", "REROUTING", "RETURNING_TO_BUFFER"):
                 agent.record_motion(0.0, 0.0, DT)
 
             # heartbeat
@@ -849,25 +877,31 @@ class SimulationEngine:
                 best_dist = d
                 best = cs
         if best is None:
+            if agent.state == "WAITING":
+                return
             agent.set_state("WAITING")
             self._log_event("CHARGING_WAIT", robot_id=agent.robot_id,
                             description=f"{agent.robot_id} waiting for charging station")
             return
+        path = astar((agent.row, agent.col), (best["grid_row"], best["grid_col"]),
+                     self.grid.rows, self.grid.cols, self.grid.obstacles | self.grid.restricted)
+        if not path:
+            return
         best["is_occupied"] = True
         agent.charging_station_id = best["station_id"]
-        path = astar((agent.row, agent.col), (best["grid_row"], best["grid_col"]),
-                     self.grid.rows, self.grid.cols, self.grid.obstacles)
-        if path:
-            agent.assign_route(path, int(time.time() * 10))
-        agent.set_state("CHARGING")
-        self._log_event("ROBOT_CHARGING", robot_id=agent.robot_id,
+        agent.assign_route(path, int(time.time() * 10))
+        agent.set_state("MOVING_TO_CHARGER")
+        self._log_event("ROBOT_HEADING_TO_CHARGER", robot_id=agent.robot_id,
                         description=f"{agent.robot_id} heading to charging station {best['station_id']}")
 
     def _execute_charging(self, agent: RobotAgent) -> None:
-        if agent.has_route():
+        if agent.state == "MOVING_TO_CHARGER":
             self._move_along_route(agent)
-            if agent.route_index >= len(agent.route):
+            if not agent.has_route():
                 agent.clear_route()
+                agent.set_state("CHARGING")
+                self._log_event("ROBOT_CHARGING", robot_id=agent.robot_id,
+                                description=f"{agent.robot_id} arrived at {agent.charging_station_id}")
             return
         agent.charge(DT * self.speed_multiplier)
         agent.record_motion(0.0, 0.0, DT)
@@ -895,13 +929,20 @@ class SimulationEngine:
             if agent.has_route():
                 self._move_along_route(agent)
                 return
-            if agent.needs_charging():
-                self._send_to_charging(agent)
+            if not self._route_to_buffer(agent, task):
                 return
             agent.current_task_id = None
             agent.set_state("IDLE")
             self._log_event("BUFFER_REACHED", robot_id=agent.robot_id, task_id=task_id,
                             description=f"{agent.robot_id} reached its post-delivery buffer and is available")
+            return
+
+        ownership = task.get("ownership")
+        if ownership and (
+            task.get("assigned_robot_id") != agent.robot_id
+            or ownership["owner_robot_id"] != agent.robot_id
+            or ownership["version"] != agent.assignment_versions.get(task_id)
+        ):
             return
 
         if task.get("multi_assignment"):
@@ -940,12 +981,11 @@ class SimulationEngine:
         # Not yet at pickup
         if task["status"] in ("ASSIGNED", "MOVING_TO_PICKUP"):
             if agent.has_route():
+                task["status"] = "MOVING_TO_PICKUP"
+                if agent.state == "ASSIGNED":
+                    agent.set_state("MOVING_TO_PICKUP")
                 self._move_along_route(agent)
                 # check arrival at pickup
-                if agent.route_index >= len(agent.route):
-                    # reached end of route (delivery done)
-                    self._complete_delivery(agent)
-                    return
                 # are we at pickup cell?
                 if (agent.row, agent.col) == (agent.pickup_row, agent.pickup_col) and task["status"] != "PICKING":
                     agent.set_state("PICKING")
@@ -964,11 +1004,14 @@ class SimulationEngine:
             if time.time() - agent.state_entered_at >= PICKUP_DWELL_SEC:
                 # deduct inventory
                 self._deduct_inventory(task)
+                agent.cargo_id = task["cargo_name"]
+                agent.cargo_quantity = task["quantity"]
+                task["package_collected_at"] = now_iso()
                 agent.set_state("MOVING_TO_DELIVERY")
                 task["status"] = "MOVING_TO_DELIVERY"
                 # route pickup -> delivery
                 path = astar((agent.row, agent.col), (agent.delivery_row, agent.delivery_col),
-                             self.grid.rows, self.grid.cols, self.grid.obstacles)
+                              self.grid.rows, self.grid.cols, self.grid.obstacles | self.grid.restricted)
                 if path:
                     agent.assign_route(path, int(time.time() * 10))
                 self._log_event("PICKUP_COMPLETE", robot_id=agent.robot_id, task_id=task_id,
@@ -1056,25 +1099,47 @@ class SimulationEngine:
         # Robots on racks A-C return to the left buffer; D-F return right.
         # Keep the task attached until arrival so UI status and assignment
         # availability reflect the actual movement.
-        buffer_cell = (27, 1) if int(task.get("pickup_col", 0)) <= 21 else (27, 42)
-        route = astar((agent.row, agent.col), buffer_cell,
-                      self.grid.rows, self.grid.cols, self.grid.obstacles) or []
-        agent.assign_route(route, int(time.time() * 10))
-        agent.set_state("RETURNING_TO_BUFFER")
+        agent.clear_route()
+        if agent.needs_charging():
+            agent.current_task_id = None
+            self._send_to_charging(agent)
+        else:
+            agent.set_state("RETURNING_TO_BUFFER")
+            self._route_to_buffer(agent, task)
         # release reservations
         self.reservation_table.release_all_for_robot(agent.robot_id)
         self._log_event("DELIVERY_COMPLETED", robot_id=agent.robot_id, task_id=task_id,
                         description=f"{agent.robot_id} completed delivery {task_id}")
         self._scenario_log_for_task(
             task_id,
-            f"Delivery {task_id} completed by {agent.robot_id}; returning to "
-            f"{'left' if buffer_cell[1] == 1 else 'right'} buffer",
+            f"Delivery {task_id} completed by {agent.robot_id}",
             "success",
         )
         if self._is_centralized_scenario() and not task.get("duplicate_assignment"):
             with self._lock:
                 if self.scenario:
                     self.scenario["status"] = "completed"
+
+    def _route_to_buffer(self, agent: RobotAgent, task: Dict[str, Any]) -> bool:
+        rack = next((r for r in self.grid.racks if r.rack_id == task.get("rack_id")), None)
+        left = (rack.grid_col_min if rack else task.get("pickup_col") or 0) <= 21
+        zone = self.grid.zones["BUFFER-LEFT" if left else "BUFFER-RIGHT"]
+        cells = [(row, col) for row in range(zone.grid_row_min, zone.grid_row_max + 1)
+                 for col in range(zone.grid_col_min, zone.grid_col_max + 1)]
+        here = (agent.row, agent.col)
+        if here in cells:
+            return True
+        occupied = {(other.row, other.col) for other in self.agents.values() if other is not agent}
+        occupied.update((other.route[-1].row, other.route[-1].col) for other in self.agents.values()
+                        if other is not agent and other.state == "RETURNING_TO_BUFFER" and other.has_route())
+        for cell in sorted(cells, key=lambda pos: (abs(pos[0] - 14), abs(pos[1] - (1 if left else 43)))):
+            if cell not in occupied:
+                route = astar(here, cell, self.grid.rows, self.grid.cols,
+                              self.grid.obstacles | self.grid.restricted | (occupied & set(cells)))
+                if route:
+                    agent.assign_route(route, int(time.time() * 10))
+                    break
+        return False
 
     def _deduct_inventory(self, task: Dict[str, Any]) -> None:
         db = SessionLocal()

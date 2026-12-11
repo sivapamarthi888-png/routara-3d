@@ -1,13 +1,8 @@
 /**
  * ROUTARA 3D — Photorealistic Warehouse Scene
  *
- * Renders the *actual* backend 30x30 grid: four rack blocks split by a
- * cross-aisle, delivery zones along row 2, pickup/charging at row 27.
- * Everything is derived from the same constants as backend/app/simulation/grid.py
- * so robots never appear to drive through racks.
- *
- * Interaction contract (single manual decision in the whole system):
- *   the operator clicks the floor to pick a delivery destination.
+ * Renders the warehouse grid and live robot telemetry. The delivery form
+ * supplies selectable pickup and destination markers.
  */
 
 import * as THREE from "three"
@@ -18,7 +13,9 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber"
 import { Html, Line, OrbitControls } from "@react-three/drei"
 import { useSimStore } from "@/store/simulation"
 import type { Robot } from "@/types"
-import { listLocations, listWarehouseLocations, validateDestination } from "@/services/api"
+import { listLocations } from "@/services/api"
+import { CHARGING_STATIONS, LAYOUT_ZONES, RACK_BLOCKS, SUPPORT_COLUMNS } from "@/warehouse/layout2d"
+import type { WarehouseDestination } from "@/warehouse/Warehouse2D"
 import { CAMERA_EVENT } from "@/warehouse/camera"
 import { FLEET_IDS, robotColor, robotStatusColor } from "@/lib/robotVisuals"
 
@@ -26,7 +23,8 @@ import { FLEET_IDS, robotColor, robotStatusColor } from "@/lib/robotVisuals"
 export const GRID_ROWS = 30
 export const GRID_COLS = 45
 export const CELL = 2.0
-export const WAREHOUSE_SIZE = GRID_COLS * CELL // 60
+export const WAREHOUSE_SIZE = GRID_COLS * CELL
+const WAREHOUSE_DEPTH = GRID_ROWS * CELL
 const ORIGIN_X = -(GRID_COLS * CELL) / 2.0 // -30
 const ORIGIN_Z = -(GRID_ROWS * CELL) / 2.0 // -30
 
@@ -42,19 +40,6 @@ export function gridToWorld(row: number, col: number): { x: number; z: number } 
 
 // Rack blocks from the backend layout: cols [2..6] [9..13] [16..20] [23..27],
 // front half rows 4..12, back half rows 16..24 (rows 13..15 are a cross-aisle).
-const RACK_COLUMN_RANGES: Array<[number, number]> = [
-  [2, 6],
-  [9, 13],
-  [16, 20],
-  [23, 27],
-  [30, 34],
-  [37, 41],
-]
-const RACK_ROW_RANGES: Array<[number, number]> = [
-  [4, 12],
-  [16, 24],
-]
-
 const AISLE_CENTERS_X = [7.5, 14.5, 21.5, 28.5, 35.5].map((c) => ORIGIN_X + c * CELL)
 const CROSS_AISLE_Z = ORIGIN_Z + 14.5 * CELL
 
@@ -204,10 +189,6 @@ function ZoneMark({
         <planeGeometry args={[width, depth]} />
         <meshBasicMaterial color={color} transparent opacity={opacity} depthWrite={false} side={THREE.DoubleSide} />
       </mesh>
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
-        <planeGeometry args={[width, depth]} />
-        <meshBasicMaterial transparent opacity={0} />
-      </mesh>
       <Line
         raycast={() => null}
         points={[
@@ -242,22 +223,15 @@ function GlowStrip({ x, z, width, depth }: { x: number; z: number; width: number
 }
 
 // ---------- Static environment ----------
-function Floor({ onClick }: { onClick?: (point: THREE.Vector3) => void }) {
+function Floor() {
   return (
     <mesh
       name="floor"
       rotation={[-Math.PI / 2, 0, 0]}
       position={[0, 0, 0]}
       receiveShadow
-      onClick={(e) => {
-        if (!onClick) return
-        e.stopPropagation()
-        onClick(e.point.clone())
-      }}
-      onPointerOver={() => (document.body.style.cursor = "crosshair")}
-      onPointerOut={() => (document.body.style.cursor = "auto")}
     >
-      <planeGeometry args={[WAREHOUSE_SIZE, WAREHOUSE_SIZE]} />
+      <planeGeometry args={[WAREHOUSE_SIZE, WAREHOUSE_DEPTH]} />
       <primitive object={matFloor} attach="material" />
     </mesh>
   )
@@ -267,14 +241,15 @@ function Walls() {
   const h = 10
   const t = 0.6
   const half = WAREHOUSE_SIZE / 2
+  const halfDepth = WAREHOUSE_DEPTH / 2
   return (
     <group>
       {/* Cutaway shell: three full walls + a low front parapet so the operator
           can always see the pickup row / robots parked at the near edge. */}
       {[
-        { pos: [0, h / 2, -half] as const, size: [WAREHOUSE_SIZE + t, h, t] as const },
-        { pos: [-half, h / 2, 0] as const, size: [t, h, WAREHOUSE_SIZE] as const },
-        { pos: [half, h / 2, 0] as const, size: [t, h, WAREHOUSE_SIZE] as const },
+        { pos: [0, h / 2, -halfDepth] as const, size: [WAREHOUSE_SIZE + t, h, t] as const },
+        { pos: [-half, h / 2, 0] as const, size: [t, h, WAREHOUSE_DEPTH] as const },
+        { pos: [half, h / 2, 0] as const, size: [t, h, WAREHOUSE_DEPTH] as const },
       ].map((w, i) => (
         <mesh key={`wall-${i}`} position={w.pos as unknown as [number, number, number]} castShadow receiveShadow>
           <boxGeometry args={w.size as unknown as [number, number, number]} />
@@ -283,14 +258,14 @@ function Walls() {
       ))}
 
       {/* Low front curb (cutaway edge) */}
-      <mesh position={[0, 0.55, half]} castShadow receiveShadow>
+      <mesh position={[0, 0.55, halfDepth]} castShadow receiveShadow>
         <boxGeometry args={[WAREHOUSE_SIZE + t, 1.1, t]} />
         <primitive object={matWall} attach="material" />
       </mesh>
 
       {/* Front corner columns to keep the industrial silhouette */}
       {[-half + 0.6, half - 0.6].map((x, i) => (
-        <mesh key={`col-${i}`} position={[x, h / 2, half]} castShadow>
+        <mesh key={`col-${i}`} position={[x, h / 2, halfDepth]} castShadow>
           <boxGeometry args={[1.2, h, 1.2]} />
           <primitive object={matWall} attach="material" />
         </mesh>
@@ -298,9 +273,9 @@ function Walls() {
 
       {/* Skirting line, reads as a real warehouse wall base */}
       {[
-        { pos: [0, 0.35, -half + 0.35] as const, size: [WAREHOUSE_SIZE, 0.7, 0.12] as const },
-        { pos: [-half + 0.35, 0.35, 0] as const, size: [0.12, 0.7, WAREHOUSE_SIZE] as const },
-        { pos: [half - 0.35, 0.35, 0] as const, size: [0.12, 0.7, WAREHOUSE_SIZE] as const },
+        { pos: [0, 0.35, -halfDepth + 0.35] as const, size: [WAREHOUSE_SIZE, 0.7, 0.12] as const },
+        { pos: [-half + 0.35, 0.35, 0] as const, size: [0.12, 0.7, WAREHOUSE_DEPTH] as const },
+        { pos: [half - 0.35, 0.35, 0] as const, size: [0.12, 0.7, WAREHOUSE_DEPTH] as const },
       ].map((w, i) => (
         <mesh key={`skirt-${i}`} position={w.pos as unknown as [number, number, number]}>
           <boxGeometry args={w.size as unknown as [number, number, number]} />
@@ -398,29 +373,18 @@ function RackUnit({ x, z, width, depth, height }: { x: number; z: number; width:
 }
 
 function RackBlocks() {
-  const racks = useMemo(() => {
-    const out: Array<{ x: number; z: number; width: number; depth: number; height: number }> = []
-    for (const [c0, c1] of RACK_COLUMN_RANGES) {
-      for (const [r0, r1] of RACK_ROW_RANGES) {
-        const x = (gridToWorld(r0, c0).x + gridToWorld(r0, c1).x) / 2
-        const z = (gridToWorld(r0, c0).z + gridToWorld(r1, c0).z) / 2
-        out.push({
-          x,
-          z,
-          width: (c1 - c0 + 1) * CELL - 0.5,
-          depth: (r1 - r0 + 1) * CELL - 0.5,
-          height: 7,
-        })
-      }
-    }
-    return out
-  }, [])
-
   return (
     <group>
-      {racks.map((r, i) => (
-        <RackUnit key={i} {...r} />
-      ))}
+      {RACK_BLOCKS.map(({ id, rect }) => {
+        const { rowMin, rowMax, colMin, colMax } = rect
+        const { x, z } = gridToWorld((rowMin + rowMax) / 2, (colMin + colMax) / 2)
+        return (
+          <group key={id}>
+            <RackUnit x={x} z={z} width={(colMax - colMin + 1) * CELL - 1} depth={(rowMax - rowMin + 1) * CELL - 1} height={4} />
+            <LabelSprite text={id} color="#cbd5e1" position={[x, 4.5, z]} height={1.25} />
+          </group>
+        )
+      })}
     </group>
   )
 }
@@ -482,7 +446,7 @@ function AisleGuides() {
   return (
     <group>
       {AISLE_CENTERS_X.map((x, i) => (
-        <GlowStrip key={`aisle-${i}`} x={x} z={0} width={0.16} depth={WAREHOUSE_SIZE - 6} />
+        <GlowStrip key={`aisle-${i}`} x={x} z={0} width={0.16} depth={WAREHOUSE_DEPTH - 6} />
       ))}
       <GlowStrip x={0} z={CROSS_AISLE_Z} width={WAREHOUSE_SIZE - 6} depth={0.16} />
       {/* Painted walkway edges */}
@@ -502,14 +466,10 @@ function Zones({ zones }: { zones: Zone[] }) {
         const isDelivery = z.zone_id.startsWith("DELIVERY")
         const isPickup = z.zone_id.startsWith("PICKUP-")
         const color = isDelivery ? "#00d4ff" : isPickup ? "#fbbf24" : z.zone_id.includes("CHARGING") ? "#a855f7" : z.zone_id.includes("RESTRICTED") ? "#ef4444" : z.zone_id.includes("BUFFER") ? "#f59e0b" : "#10b981"
-        const x = Math.max(-43, Math.min(43, z.x))
-        const zz = Math.max(-28, Math.min(28, z.z))
+        const x = z.x
+        const zz = z.z
         return (
-            <group key={z.zone_id} onClick={(e) => {
-              e.stopPropagation()
-              if (isDelivery) window.dispatchEvent(new CustomEvent("routara-destination-selected", { detail: z }))
-              if (isPickup) window.dispatchEvent(new CustomEvent("routara-pickup-selected", { detail: z }))
-            }}>
+            <group key={z.zone_id}>
             <ZoneMark x={x} z={zz} width={6} depth={4} color={color} opacity={isDelivery ? 0.2 : 0.14} />
             {(isDelivery || isPickup || z.zone_id.includes("BUFFER")) && <LabelSprite text={z.label} color={isDelivery ? "#00d4ff" : "#fbbf24"} position={[x, 0.75, zz]} height={0.62} />}
           </group>
@@ -810,7 +770,7 @@ function DestinationMarker({ dest }: { dest: Dest }) {
 }
 
 function WarehouseDetails() {
-  const half = WAREHOUSE_SIZE / 2
+  const halfDepth = WAREHOUSE_DEPTH / 2
   const pallets = useMemo(
     () => [
       { x: -24, z: 18 }, { x: -24, z: 21 }, { x: 24, z: 18 },
@@ -822,7 +782,7 @@ function WarehouseDetails() {
     <group>
       {/* Loading dock doors set into the back wall */}
       {[-18, 0, 18].map((x, i) => (
-        <group key={`dock-${i}`} position={[x, 0, -half + 0.35]}>
+        <group key={`dock-${i}`} position={[x, 0, -halfDepth + 0.35]}>
           <mesh position={[0, 2.9, 0]} receiveShadow>
             <boxGeometry args={[9.2, 5.8, 0.2]} />
             <meshStandardMaterial color={0x14171b} roughness={0.85} metalness={0.3} />
@@ -933,7 +893,7 @@ function FpsProbe({ enabled, onSample }: { enabled: boolean; onSample: (fps: num
 }
 
 function CameraRig({ robots, selectedRobotId }: { robots: Robot[]; selectedRobotId: string | null }) {
-  const { camera, gl, controls } = useThree()
+  const { camera, gl, controls, size } = useThree()
   const auto = useRef(false)
   const mode = useRef<"free" | "cinematic" | "isometric" | "top" | "follow">("free")
   const desiredPos = useRef<THREE.Vector3 | null>(null)
@@ -947,6 +907,15 @@ function CameraRig({ robots, selectedRobotId }: { robots: Robot[]; selectedRobot
   selectedRef.current = selectedRobotId
 
   const anyControls = controls as unknown as { target?: THREE.Vector3; update?: () => void } | null
+  const overviewScale = Math.max(1, 1.05 * size.height / Math.max(size.width, 1))
+
+  useLayoutEffect(() => {
+    if (!anyControls?.target) return
+    anyControls.target.set(0, 0, 0)
+    camera.position.set(0, 105 * overviewScale, 68 * overviewScale)
+    camera.lookAt(anyControls.target)
+    anyControls.update?.()
+  }, [anyControls, camera, overviewScale])
 
   const orbit = useCallback(
     (dTheta: number, dPhi: number, zoomFactor = 1) => {
@@ -956,7 +925,7 @@ function CameraRig({ robots, selectedRobotId }: { robots: Robot[]; selectedRobot
       sph.theta += dTheta
       sph.phi = THREE.MathUtils.clamp(sph.phi + dPhi, 0.12, 1.5)
       offset.setFromSpherical(sph)
-      if (zoomFactor !== 1) offset.setLength(THREE.MathUtils.clamp(offset.length() * zoomFactor, 14, 130))
+      if (zoomFactor !== 1) offset.setLength(THREE.MathUtils.clamp(offset.length() * zoomFactor, 14, 400))
       camera.position.copy(target).add(offset)
       camera.lookAt(target)
       anyControls?.update?.()
@@ -1013,11 +982,11 @@ function CameraRig({ robots, selectedRobotId }: { robots: Robot[]; selectedRobot
       } else if (action === "isometric") {
         auto.current = false
         mode.current = "isometric"
-        glideTo(new THREE.Vector3(44, 44, 44), new THREE.Vector3(0, 1, 10))
+        glideTo(new THREE.Vector3(85, 95, 85).multiplyScalar(overviewScale), new THREE.Vector3())
       } else if (action === "top") {
         auto.current = false
         mode.current = "top"
-        glideTo(new THREE.Vector3(0, 88, 10.01), new THREE.Vector3(0, 0, 10))
+        glideTo(new THREE.Vector3(0, 100, 12).multiplyScalar(overviewScale), new THREE.Vector3())
       } else if (action === "follow") {
         auto.current = false
         mode.current = "follow"
@@ -1038,12 +1007,12 @@ function CameraRig({ robots, selectedRobotId }: { robots: Robot[]; selectedRobot
         auto.current = false
         mode.current = "free"
         transitioning.current = false
-        glideTo(new THREE.Vector3(24, 26, 52), new THREE.Vector3(0, 1, 10))
+        glideTo(new THREE.Vector3(0, 105, 68).multiplyScalar(overviewScale), new THREE.Vector3())
       }
     }
     window.addEventListener(CAMERA_EVENT, onCommand)
     return () => window.removeEventListener(CAMERA_EVENT, onCommand)
-  }, [camera, anyControls, orbit, glideTo])
+  }, [camera, anyControls, orbit, glideTo, overviewScale])
 
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.1)
@@ -1083,15 +1052,13 @@ function CameraRig({ robots, selectedRobotId }: { robots: Robot[]; selectedRobot
 // thousands of meshes, which was the main source of frame drops during simulation.
 const StaticEnvironment = memo(function StaticEnvironment({
   zones,
-  onFloorClick,
 }: {
   zones: Zone[]
-  onFloorClick: (point: THREE.Vector3) => void
 }) {
   return (
     <>
       <color attach="background" args={["#070b0e"]} />
-      <fog attach="fog" args={["#070b0e", 70, 150]} />
+      <fog attach="fog" args={["#070b0e", 180, 380]} />
 
       <ambientLight intensity={0.85} color={0x9fb6c6} />
       <hemisphereLight intensity={0.95} color={0xa8cfe4} groundColor={0x14181c} />
@@ -1112,7 +1079,29 @@ const StaticEnvironment = memo(function StaticEnvironment({
       />
       <directionalLight position={[24, 22, -26]} intensity={0.45} color={0x7fb6d8} />
 
-      <Floor onClick={onFloorClick} />
+      <Floor />
+      {SUPPORT_COLUMNS.map(({ row, col }) => {
+        const { x, z } = gridToWorld(row, col)
+        return (
+          <mesh key={`${row}-${col}`} position={[x, 2, z]}>
+            <boxGeometry args={[0.55, 4, 0.55]} />
+            <primitive object={matSteelDark} attach="material" />
+          </mesh>
+        )
+      })}
+      {CHARGING_STATIONS.map(({ id, row, col }) => {
+        const { x, z } = gridToWorld(row, col)
+        return <ZoneMark key={id} x={x} z={z} width={1.7} depth={1.7} color="#a855f7" opacity={0.42} />
+      })}
+      {LAYOUT_ZONES.filter((zone) => zone.kind === "buffer").map((zone) => {
+        const { x, z } = gridToWorld((zone.rowMin + zone.rowMax) / 2, (zone.colMin + zone.colMax) / 2)
+        return (
+          <group key={zone.id}>
+            <ZoneMark x={x} z={z} width={(zone.colMax - zone.colMin + 1) * CELL} depth={(zone.rowMax - zone.rowMin + 1) * CELL} color="#fbbf24" />
+            <LabelSprite text={zone.label} color="#fbbf24" position={[x, 1.1, z]} height={1.3} />
+          </group>
+        )
+      })}
       <Walls />
       <Zones zones={zones} />
       <AisleGuides />
@@ -1130,8 +1119,7 @@ function Scene({
   selectedRobot,
   setSelectedRobot,
   zones,
-  dest,
-  onFloorClick,
+  selection,
 }: {
   robots: Robot[]
   showPaths: boolean
@@ -1139,12 +1127,11 @@ function Scene({
   selectedRobot: string | null
   setSelectedRobot: (id: string | null) => void
   zones: Zone[]
-  dest: Dest | null
-  onFloorClick: (point: THREE.Vector3) => void
+  selection?: LocationSelection
 }) {
   return (
     <>
-      <StaticEnvironment zones={zones} onFloorClick={onFloorClick} />
+      <StaticEnvironment zones={zones} />
 
       {robots.map((r) => (
         <RobotPath key={`path-${r.robot_id}`} robot={r} showPaths={showPaths} />
@@ -1159,7 +1146,25 @@ function Scene({
         />
       ))}
 
-      {dest && <DestinationMarker dest={dest} />}
+      {selection && (["pickup", "destination"] as const).flatMap((kind) =>
+        selection[kind].map((location) => {
+          const id = location.location_id || location.zone_id || location.label
+          const selected = selection.selected[kind] === id
+          const rack = kind === "pickup" ? RACK_BLOCKS.find(({ id }) => `RACK-${id}` === location.rack_id) : undefined
+          const anchor = rack ? gridToWorld((rack.rect.rowMin + rack.rect.rowMax) / 2,
+            (rack.rect.colMin + rack.rect.colMax) / 2) : location
+          return (
+            <Html key={`${kind}-${id}`} position={[anchor.x, rack ? 5.5 : 0.7, anchor.z]} center zIndexRange={[10, 1]}>
+              <button type="button" aria-label={`Select ${kind} ${location.label}`} aria-pressed={selected}
+                title={location.label}
+                className={`whitespace-nowrap rounded border px-2 py-1 text-xs font-semibold hover:bg-slate-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-yellow-300 ${selected ? "border-white bg-cyan-800 text-white" : kind === "pickup" ? "border-amber-400 bg-slate-950 text-amber-300" : "border-cyan-400 bg-slate-950 text-cyan-300"}`}
+                onClick={() => selection.pick(kind, location)}>
+                {(location.short_label || location.label).replace(/^Storage Rack /, "").replace("DELIVERY-ZONE-", "DZ-")}
+              </button>
+            </Html>
+          )
+        })
+      )}
     </>
   )
 }
@@ -1290,10 +1295,19 @@ function RobotVisibilityProbe({
   return null
 }
 
+export interface LocationSelection {
+  pickup: WarehouseDestination[]
+  destination: WarehouseDestination[]
+  selected: Record<"pickup" | "destination", string | undefined>
+  pick: (kind: "pickup" | "destination", location: WarehouseDestination) => void
+}
+
 export default function InteractiveWarehouse({
   onDiagnostics,
+  selection,
 }: {
   onDiagnostics?: (rows: RobotDiagnostic[]) => void
+  selection?: LocationSelection
 } = {}) {
   // Narrow selectors: the canvas must not re-render when unrelated store slices
   // (logs, stats, sidebar, connection state) change.
@@ -1303,7 +1317,6 @@ export default function InteractiveWarehouse({
   const selectedRobot = useSimStore((s) => s.selectedRobot)
   const setSelectedRobot = useSimStore((s) => s.setSelectedRobot)
   const [zones, setZones] = useState<Zone[]>([])
-  const [dest, setDest] = useState<Dest | null>(null)
   const [visible, setVisible] = useState(() => typeof document === "undefined" || !document.hidden)
   const [webglOk] = useState(supportsWebGL)
   const [ready, setReady] = useState(false)
@@ -1325,73 +1338,10 @@ export default function InteractiveWarehouse({
   }, [])
 
   useEffect(() => {
-    Promise.all([listLocations(), listWarehouseLocations()])
-      .then(([destinations, warehouse]) => {
-        const delivery = Array.isArray(destinations) ? destinations : []
-        const pickup = Array.isArray(warehouse?.pickup) ? warehouse.pickup.map((p: any) => ({
-          zone_id: `PICKUP-${p.item_id || p.location_id}`,
-          label: p.short_label || p.label || p.item_id,
-          x: p.x, z: p.z, row: p.row, col: p.col,
-        })) : []
-        setZones([...delivery, ...pickup])
-      })
+    listLocations()
+      .then((rows) => setZones(Array.isArray(rows) ? rows.filter((z: Zone) => !z.zone_id.startsWith("BUFFER")) : []))
       .catch(() => {})
   }, [])
-
-  const onFloorClick = useCallback(
-    async (point: THREE.Vector3) => {
-      const { row, col } = worldToGrid(point.x, point.z)
-
-      // Operator clicked the floor: snap to the nearest legal unloading zone
-      // instead of letting the click land inside a rack or wall.
-      let best = zones[0]
-      let bestDist = Infinity
-      for (const z of zones) {
-        const d = Math.hypot(z.x - point.x, z.z - point.z)
-        if (d < bestDist) {
-          bestDist = d
-          best = z
-        }
-      }
-
-      let targetRow = row
-      let targetCol = col
-      if (best) {
-        targetRow = best.row
-        targetCol = best.col
-      }
-      const world = best ? { x: best.x, z: best.z } : gridToWorld(targetRow, targetCol)
-
-      try {
-        const res = await validateDestination(targetRow, targetCol)
-        const valid = Boolean(res?.valid) || Boolean(best)
-        setDest({
-          x: world.x,
-          z: world.z,
-          row: targetRow,
-          col: targetCol,
-          valid,
-          reason: res?.valid ? undefined : "Snapped to nearest delivery zone",
-        })
-        if (valid) {
-          window.dispatchEvent(
-            new CustomEvent("routara-destination-confirmed", {
-              detail: {
-                x: world.x,
-                z: world.z,
-                row: targetRow,
-                col: targetCol,
-                label: best?.label ?? res?.label,
-              },
-            })
-          )
-        }
-      } catch {
-        setDest({ x: world.x, z: world.z, row: targetRow, col: targetCol, valid: false, reason: "Backend unreachable" })
-      }
-    },
-    [zones]
-  )
 
   if (!webglOk || fatal) {
     return (
@@ -1416,7 +1366,7 @@ export default function InteractiveWarehouse({
           frameloop="demand"
           dpr={[1, 1.35]}
           performance={{ min: 0.5 }}
-          camera={{ position: [24, 26, 52], fov: 52, near: 0.1, far: 360 }}
+          camera={{ position: [0, 105, 68], fov: 58, near: 0.1, far: 480 }}
           gl={{ antialias: true, powerPreference: "high-performance" }}
           onCreated={({ gl }) => {
             gl.toneMapping = THREE.ACESFilmicToneMapping
@@ -1431,13 +1381,13 @@ export default function InteractiveWarehouse({
         >
           <OrbitControls
             makeDefault
-            target={[0, 1, 10]}
+            target={[0, 0, 0]}
             enablePan
-            enableZoom={false}
+            enableZoom
             enableRotate
             rotateSpeed={0.8}
             minDistance={14}
-            maxDistance={130}
+            maxDistance={400}
             maxPolarAngle={1.5}
             minPolarAngle={0.12}
             dampingFactor={0.08}
@@ -1455,8 +1405,7 @@ export default function InteractiveWarehouse({
             selectedRobot={selectedRobot}
             setSelectedRobot={setSelectedRobot}
             zones={zones}
-            dest={dest}
-            onFloorClick={onFloorClick}
+            selection={selection}
           />
         </Canvas>
       </SceneErrorBoundary>

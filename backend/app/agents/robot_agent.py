@@ -51,6 +51,7 @@ class RobotAgent:
 
     # Task / cargo
     current_task_id: Optional[str] = None
+    assignment_versions: Dict[str, int] = field(default_factory=dict)
     cargo_id: Optional[str] = None
     cargo_quantity: int = 0
     pickup_row: Optional[int] = None
@@ -98,6 +99,7 @@ class RobotAgent:
     critical_battery_threshold: float = 10.0
     charging_rate: float = 5.0  # percent per second while charging
     load_capacity: float = 25.0
+    delivery_battery_reserve: float = 15.0
 
     def __post_init__(self):
         self._log(f"Robot {self.robot_id} initialized at grid ({self.row},{self.col})")
@@ -203,63 +205,77 @@ class RobotAgent:
         return self.battery <= self.low_battery_threshold
 
     # ---------------- task bidding ----------------
+    def acknowledge_assignment(self, task_id: str, version: int) -> bool:
+        if version <= self.assignment_versions.get(task_id, 0):
+            return False
+        self.assignment_versions[task_id] = version
+        return True
+
     def compute_bid(
         self,
         task: Dict[str, Any],
         grid: WarehouseGrid,
     ) -> Dict[str, Any]:
         """Compute a bid for a delivery task. Returns bid dict with feasibility."""
+        identity = {"robot_id": self.robot_id, "task_id": task["task_id"]}
+        weight = float(task.get("weight", 1) or 0)
+        reason = None
+        if self.health != "healthy" or self.communication_status == "offline":
+            reason = "Robot is not operational"
+        elif self.current_task_id:
+            reason = "Robot already committed to another task"
+        elif self.state != "IDLE":
+            reason = f"Robot unavailable ({self.state})"
+        elif weight > self.load_capacity:
+            reason = f"Load {weight:g} kg exceeds capacity {self.load_capacity:g} kg"
+        if reason:
+            return {**identity, "feasible": False, "reason": reason}
+
         pickup = (task["pickup_row"], task["pickup_col"])
         delivery = (task["delivery_row"], task["delivery_col"])
+        blocked = grid.obstacles | grid.restricted
 
         # Path from current position to pickup
-        path_to_pickup = astar((self.row, self.col), pickup, grid.rows, grid.cols, grid.obstacles)
+        path_to_pickup = astar((self.row, self.col), pickup, grid.rows, grid.cols, blocked)
         if not path_to_pickup:
-            return {"feasible": False, "reason": "No path to pickup"}
+            return {**identity, "feasible": False, "reason": "No path to pickup"}
 
         # Path from pickup to delivery
-        path_to_delivery = astar(pickup, delivery, grid.rows, grid.cols, grid.obstacles)
+        path_to_delivery = astar(pickup, delivery, grid.rows, grid.cols, blocked)
         if not path_to_delivery:
-            return {"feasible": False, "reason": "No path to delivery"}
+            return {**identity, "feasible": False, "reason": "No path to delivery"}
 
         dist_pickup = len(path_to_pickup) - 1
         dist_delivery = len(path_to_delivery) - 1
         total_dist = dist_pickup + dist_delivery
 
         # Energy estimate
-        energy = total_dist * self.battery_drain_per_cell * (1.2 if task.get("weight", 1) > 1 else 1.0)
+        eta_seconds = total_dist / max(self.speed, 0.5) + 10
+        energy = (dist_pickup + 1.5 * dist_delivery) * self.battery_drain_per_cell
+        energy += eta_seconds * self.battery_drain_per_second_idle
 
         # Feasibility: availability, load capacity, route reachability, and
         # battery reserve. Charging/committed robots never enter an auction.
-        required_battery = energy + 15.0  # safety margin
-        weight = float(task.get("weight", 1) or 0)
-        reason = None
-        if self.state not in ("IDLE", "WAITING"):
-            reason = f"Robot unavailable ({self.state})"
-        elif self.current_task_id:
-            reason = "Robot already committed to another task"
-        elif weight > self.load_capacity:
-            reason = f"Load {weight:g} exceeds capacity {self.load_capacity:g}"
-        elif self.battery < required_battery:
+        required_battery = energy + self.delivery_battery_reserve
+        if self.battery < required_battery:
             reason = f"Battery reserve required ({required_battery:.1f}%), available {self.battery:.1f}%"
         feasible = reason is None
 
-        # Bid score: lower is better. Factors: distance, energy, battery (higher better), workload.
-        battery_factor = self.battery / 100.0
-        workload_factor = 1.0 + (0.2 if self.current_task_id else 0.0)
-        congestion_factor = 1.0 + min(1.0, len(self.reservation_table.get_robot_reservations(self.robot_id)) / 20.0)
+        # Cost = .45 distance (fraction of grid cells) + .25 energy (fraction
+        # of full battery) + .15 workload (completed deliveries, capped at 10)
+        # + .15 congestion (fraction of planned waypoints reserved by peers).
+        path = path_to_pickup + path_to_delivery[1:]
+        conflicts = self.reservation_table.check_path_conflicts(self.robot_id, path, int(time.time() * 10))
         normalized_distance = min(1.0, total_dist / max(1.0, grid.rows * grid.cols))
         normalized_energy = min(1.0, energy / 100.0)
-        normalized_workload = min(1.0, workload_factor - 1.0)
-        normalized_congestion = min(1.0, congestion_factor - 1.0)
+        normalized_workload = min(1.0, self.tasks_completed / 10)
+        normalized_congestion = len(conflicts) / len(path)
         bid_score = (
             normalized_distance * 0.45
             + normalized_energy * 0.25
             + normalized_workload * 0.15
             + normalized_congestion * 0.15
         )
-
-        eta_seconds = (total_dist / max(self.speed, 0.5)) + 10.0  # + pickup/dropoff time
 
         return {
             "feasible": feasible,
