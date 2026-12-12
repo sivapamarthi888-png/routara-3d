@@ -2,7 +2,7 @@
  * Failure Resilience Lab
  * Decentralized failure resilience monitoring with live telemetry.
  */
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useState, useCallback, useRef } from "react"
 import { useSimStore } from "@/store/simulation"
 import {
   createExperiment, listExperiments, completeExperiment,
@@ -37,6 +37,7 @@ export default function FailureLabPage() {
   const [links, setLinks] = useState<any[]>([])
   const [logs, setLogs] = useState<string[]>([])
   const [pollTimer, setPollTimer] = useState<any>(null)
+  const pollingRequest = useRef(false)
 
   const log = (m: string) => {
     const t = new Date().toLocaleTimeString()
@@ -131,6 +132,8 @@ export default function FailureLabPage() {
   const startPolling = useCallback(() => {
     if (pollTimer) clearInterval(pollTimer)
     const t = setInterval(async () => {
+      if (pollingRequest.current) return
+      pollingRequest.current = true
       try {
         const st = await simState()
         const m = st.metrics || {}
@@ -143,7 +146,9 @@ export default function FailureLabPage() {
           }))
         }
         setCurrentExp((prev: any) => ({ ...prev, ...m, controller: c }))
-      } catch {}
+      } catch {} finally {
+        pollingRequest.current = false
+      }
     }, 1000)
     setPollTimer(t)
   }, [pollTimer, currentMode])

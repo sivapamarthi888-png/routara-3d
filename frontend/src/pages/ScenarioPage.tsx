@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useSimStore } from "@/store/simulation"
 import {
   getScenario, startScenario, resetScenario, listWarehouseLocations,
@@ -50,12 +50,17 @@ export default function ScenarioPage() {
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [collisionShot, setCollisionShot] = useState(false)
+  const refreshing = useRef(false)
 
   const refresh = () => {
+    if (refreshing.current) return
+    refreshing.current = true
     getScenario().then((d: any) => {
       if (d?.definitions) setDefs(d.definitions)
       setServer(d)
-    }).catch(() => {})
+    }).catch(() => {}).finally(() => {
+      refreshing.current = false
+    })
   }
 
   useEffect(() => {
@@ -71,7 +76,7 @@ export default function ScenarioPage() {
       }
       if (dest.length) setDestId((v) => v || (dest[0].location_id || dest[0].zone_id))
     }).catch(() => {})
-    const t = setInterval(refresh, 1200)
+    const t = setInterval(refresh, 3000)
     return () => clearInterval(t)
   }, [])
 

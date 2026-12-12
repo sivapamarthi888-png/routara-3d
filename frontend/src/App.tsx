@@ -57,7 +57,7 @@ function Shell() {
         refreshing = false
       })
     }
-    const timer = window.setInterval(refresh, connected ? 5000 : 2500)
+    const timer = window.setInterval(refresh, connected ? 5000 : 5000)
     if (!connected) {
       refresh()
       return () => {
