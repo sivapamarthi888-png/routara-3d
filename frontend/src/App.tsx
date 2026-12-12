@@ -52,16 +52,19 @@ function Shell() {
         if (active) setState(s)
       }).catch(() => {})
     }
-    refresh()
     const timer = window.setInterval(refresh, connected ? 5000 : 2500)
-    if (!connected) return () => {
-      active = false
-      window.clearInterval(timer)
+    if (!connected) {
+      refresh()
+      return () => {
+        active = false
+        window.clearInterval(timer)
+      }
     }
-    // First connect: pull a snapshot, then auto-start the decentralized fleet
-    // only if the backend is idle (never disturb a running experiment).
+    // Use this one snapshot for both hydration and the idle-start decision.
+    // Avoid issuing a duplicate GET every time the WebSocket connects.
     simState()
       .then((s) => {
+        if (!active) return
         setState(s)
         if (!s.running) return simStart("DECENTRALIZED").catch(() => {})
       })

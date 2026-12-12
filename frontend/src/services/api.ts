@@ -15,6 +15,8 @@ let wsAttempt = 0
 // Retry delays are short at first (the common case: a cold Render instance is
 // still booting) and back off so a long outage does not hammer the backend.
 const RECONNECT_DELAYS_MS = [2500, 4000, 7000, 12000, 20000, 30000]
+const REQUEST_TIMEOUT_MS = 15000
+const GET_RETRY_DELAYS_MS = [350, 1000]
 
 function clearSocketTimers(): void {
   if (wsPingTimer) { clearInterval(wsPingTimer); wsPingTimer = null }
@@ -159,21 +161,43 @@ export function sendWS(msg: any): void {
 }
 
 async function request(path: string, opts: RequestInit = {}): Promise<any> {
-  let res: Response
-  try {
-    res = await fetch(`${API_BASE}${path}`, {
-      headers: { "Content-Type": "application/json", ...opts.headers },
-      ...opts,
-    })
-  } catch (error) {
-    useSimStore.getState().setConnectionState("reconnecting")
-    throw error
+  const method = (opts.method || "GET").toUpperCase()
+  const retryable = method === "GET" || method === "HEAD"
+  let lastError: unknown
+  for (let attempt = 0; attempt <= (retryable ? GET_RETRY_DELAYS_MS.length : 0); attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, GET_RETRY_DELAYS_MS[attempt - 1]))
+    }
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+    try {
+      const res = await fetch(`${API_BASE}${path}`, {
+        headers: { "Content-Type": "application/json", ...opts.headers },
+        ...opts,
+        signal: controller.signal,
+      })
+      window.clearTimeout(timeout)
+      if (res.ok) return res.json()
+      const text = await res.text().catch(() => "")
+      // Retry only transient server/rate-limit responses for idempotent reads.
+      if (!retryable || ![408, 429, 500, 502, 503, 504].includes(res.status)) {
+        throw new Error(text || `Request failed ${res.status}`)
+      }
+      lastError = new Error(text || `Request failed ${res.status}`)
+    } catch (error) {
+      window.clearTimeout(timeout)
+      lastError = error
+      if (error instanceof Error && error.message.startsWith("Request failed")) {
+        throw error
+      }
+      if (!retryable) {
+        useSimStore.getState().setConnectionState("reconnecting")
+        throw error
+      }
+      useSimStore.getState().setConnectionState("reconnecting")
+    }
   }
-  if (!res.ok) {
-    const text = await res.text().catch(() => "")
-    throw new Error(text || `Request failed ${res.status}`)
-  }
-  return res.json()
+  throw lastError instanceof Error ? lastError : new Error("Request failed")
 }
 
 // ---------- Robots ----------
