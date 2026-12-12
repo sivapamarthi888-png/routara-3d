@@ -47,10 +47,15 @@ function Shell() {
 
   useEffect(() => {
     let active = true
+    let refreshing = false
     const refresh = () => {
+      if (refreshing) return
+      refreshing = true
       simState().then((s) => {
         if (active) setState(s)
-      }).catch(() => {})
+      }).catch(() => {}).finally(() => {
+        refreshing = false
+      })
     }
     const timer = window.setInterval(refresh, connected ? 5000 : 2500)
     if (!connected) {
@@ -62,6 +67,11 @@ function Shell() {
     }
     // Use this one snapshot for both hydration and the idle-start decision.
     // Avoid issuing a duplicate GET every time the WebSocket connects.
+    if (refreshing) return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+    refreshing = true
     simState()
       .then((s) => {
         if (!active) return
@@ -69,6 +79,9 @@ function Shell() {
         if (!s.running) return simStart("DECENTRALIZED").catch(() => {})
       })
       .catch(() => {})
+      .finally(() => {
+        refreshing = false
+      })
     return () => {
       active = false
       window.clearInterval(timer)
